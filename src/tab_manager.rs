@@ -3324,12 +3324,15 @@ pub fn obter_ou_criar_gerenciador() {
 // ---------------------------------------------------------------------------
 
 /// Pinta a faixa atrás do TabControl na janela pai usando a cor real amostrada
-/// da interface do Office logo acima da barra, eliminando faixas brancas ao alternar.
+/// da interface do Office logo acima da barra (via DC da tela para atravessar WS_CLIPCHILDREN),
+/// com cache atômico para manter a cor consistente durante a alternância de abas.
 pub fn despachar_erase_faixa_barra(hwnd_pai: HWND, hdc: HDC) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if hdc.is_invalid() || hwnd_pai.is_invalid() {
             return;
         }
+        static ULTIMA_COR_OFFICE: AtomicU32 = AtomicU32::new(u32::MAX);
+
         let faixa_opt = {
             if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
                 && let Some(ref manager) = *guard
@@ -3349,17 +3352,30 @@ pub fn despachar_erase_faixa_barra(hwnd_pai: HWND, hdc: HDC) {
             && altura_barra > 0
         {
             unsafe {
-                // Amostra o pixel da interface do Office logo acima da barra de abas
-                let mut cor_fundo = COLORREF(0x00F3F3F3);
-                let hdc_win = GetDC(hwnd_pai);
-                if !hdc_win.is_invalid() {
-                    let y_sample = (y_base - 6).max(2);
-                    let px = GetPixel(hdc_win, 8, y_sample);
-                    let _ = ReleaseDC(hwnd_pai, hdc_win);
-                    if px.0 != u32::MAX {
-                        cor_fundo = px;
+                let mut cor_cached = ULTIMA_COR_OFFICE.load(Ordering::Relaxed);
+                if IsWindowVisible(hwnd_pai).as_bool() {
+                    let mut pt = POINT {
+                        x: 12,
+                        y: (y_base - 8).max(4),
+                    };
+                    if ClientToScreen(hwnd_pai, &mut pt).as_bool() {
+                        let hdc_screen = GetDC(HWND::default());
+                        if !hdc_screen.is_invalid() {
+                            let px = GetPixel(hdc_screen, pt.x, pt.y);
+                            let _ = ReleaseDC(HWND::default(), hdc_screen);
+                            if px.0 != u32::MAX {
+                                cor_cached = px.0;
+                                ULTIMA_COR_OFFICE.store(px.0, Ordering::Relaxed);
+                            }
+                        }
                     }
                 }
+
+                let cor_fundo = if cor_cached != u32::MAX {
+                    COLORREF(cor_cached)
+                } else {
+                    COLORREF(0x00F3F3F3)
+                };
                 let rc_faixa = RECT {
                     left: 0,
                     top: y_base,
