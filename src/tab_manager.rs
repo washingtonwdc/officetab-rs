@@ -3123,6 +3123,11 @@ fn forcar_pintura_abas_fora_lock(tabs: &[HWND]) {
                 && IsWindow(tab_hwnd).as_bool()
                 && IsWindowVisible(tab_hwnd).as_bool()
             {
+                if let Ok(pai) = GetParent(tab_hwnd)
+                    && !pai.is_invalid()
+                {
+                    pintar_faixa_fundo_pai(pai, None);
+                }
                 let _ = InvalidateRect(tab_hwnd, None, false);
                 let _ = UpdateWindow(tab_hwnd);
             }
@@ -3387,69 +3392,116 @@ pub fn obter_ou_criar_gerenciador() {
 // Despacho de eventos de janela (thread de UI do Office)
 // ---------------------------------------------------------------------------
 
-/// Pinta a faixa atrás do TabControl na janela pai usando a cor real amostrada
-/// da interface do Office logo acima da barra (via DC da tela para atravessar WS_CLIPCHILDREN),
-/// com cache atômico para manter a cor consistente durante a alternância de abas.
-pub fn despachar_erase_faixa_barra(hwnd_pai: HWND, hdc: HDC) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if hdc.is_invalid() || hwnd_pai.is_invalid() {
-            return;
+static ULTIMA_COR_OFFICE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Amostra a cor real da interface do Office na borda esquerda limpa logo acima da barra de abas
+/// (atravessando `WS_CLIPCHILDREN` via `GetDC(NULL)`). Atualiza o cache somente quando a janela
+/// está visível e em primeiro plano para evitar capturar quadros transitórios em branco.
+unsafe fn amostrar_cor_office(hwnd_pai: HWND, y_base: i32, largura: i32) -> COLORREF {
+    let mut cor_cached = ULTIMA_COR_OFFICE.load(Ordering::Relaxed);
+    let pode_amostrar = unsafe {
+        IsWindowVisible(hwnd_pai).as_bool()
+            && windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd_pai
+    };
+    if pode_amostrar {
+        let mut pts = [
+            POINT {
+                x: 4,
+                y: (y_base - 4).max(2),
+            },
+            POINT {
+                x: 4,
+                y: (y_base - 12).max(2),
+            },
+        ];
+        if largura > 120 {
+            pts[1] = POINT {
+                x: largura - 8,
+                y: (y_base - 4).max(2),
+            };
         }
-        static ULTIMA_COR_OFFICE: AtomicU32 = AtomicU32::new(u32::MAX);
-
-        let faixa_opt = {
-            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
-                && let Some(ref manager) = *guard
-                && let Some(estado) = manager.estados.get(&(hwnd_pai.0 as isize))
-                && let Some(ref tab) = estado.tab_control
-                && unsafe { IsWindowVisible(tab.hwnd).as_bool() }
-            {
-                let h = manager.obter_altura_barra(hwnd_pai);
-                Some((estado.y_base, h, estado.ult_largura))
-            } else {
-                None
-            }
-        };
-
-        if let Some((y_base, altura_barra, largura)) = faixa_opt
-            && largura > 0
-            && altura_barra > 0
-        {
-            unsafe {
-                let mut cor_cached = ULTIMA_COR_OFFICE.load(Ordering::Relaxed);
-                if IsWindowVisible(hwnd_pai).as_bool() {
-                    let mut pt = POINT {
-                        x: 12,
-                        y: (y_base - 8).max(4),
-                    };
-                    if ClientToScreen(hwnd_pai, &mut pt).as_bool() {
-                        let hdc_screen = GetDC(HWND::default());
-                        if !hdc_screen.is_invalid() {
-                            let px = GetPixel(hdc_screen, pt.x, pt.y);
-                            let _ = ReleaseDC(HWND::default(), hdc_screen);
-                            if px.0 != u32::MAX {
-                                cor_cached = px.0;
-                                ULTIMA_COR_OFFICE.store(px.0, Ordering::Relaxed);
-                            }
+        unsafe {
+            let hdc_screen = GetDC(HWND::default());
+            if !hdc_screen.is_invalid() {
+                for pt in &mut pts {
+                    if ClientToScreen(hwnd_pai, pt).as_bool() {
+                        let px = GetPixel(hdc_screen, pt.x, pt.y);
+                        if px.0 != u32::MAX {
+                            cor_cached = px.0;
+                            ULTIMA_COR_OFFICE.store(px.0, Ordering::Relaxed);
+                            break;
                         }
                     }
                 }
+                let _ = ReleaseDC(HWND::default(), hdc_screen);
+            }
+        }
+    }
 
-                let cor_fundo = if cor_cached != u32::MAX {
-                    COLORREF(cor_cached)
-                } else {
-                    COLORREF(0x00F3F3F3)
-                };
-                let rc_faixa = RECT {
-                    left: 0,
-                    top: y_base,
-                    right: largura,
-                    bottom: y_base + altura_barra,
-                };
+    if cor_cached != u32::MAX {
+        COLORREF(cor_cached)
+    } else {
+        COLORREF(0x00F3F3F3)
+    }
+}
+
+/// Pinta a faixa atrás do TabControl diretamente no DC informado (ou obtido via GetDC)
+/// usando `WS_CLIPCHILDREN` do pai para preservar todas as abas intactas.
+fn pintar_faixa_fundo_pai(hwnd_pai: HWND, hdc_opt: Option<HDC>) {
+    if hwnd_pai.is_invalid() {
+        return;
+    }
+    let faixa_opt = {
+        if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+            && let Some(ref manager) = *guard
+            && let Some(estado) = manager.estados.get(&(hwnd_pai.0 as isize))
+            && let Some(ref tab) = estado.tab_control
+            && unsafe { IsWindowVisible(tab.hwnd).as_bool() }
+        {
+            let h = manager.obter_altura_barra(hwnd_pai);
+            Some((estado.y_base, h, estado.ult_largura))
+        } else {
+            None
+        }
+    };
+
+    if let Some((y_base, altura_barra, largura)) = faixa_opt
+        && largura > 0
+        && altura_barra > 0
+    {
+        unsafe {
+            let cor_fundo = amostrar_cor_office(hwnd_pai, y_base, largura);
+            let rc_faixa = RECT {
+                left: 0,
+                top: y_base,
+                right: largura,
+                bottom: y_base + altura_barra,
+            };
+            let (hdc, deve_liberar) = match hdc_opt {
+                Some(h) if !h.is_invalid() => (h, false),
+                _ => (GetDC(hwnd_pai), true),
+            };
+            if !hdc.is_invalid() {
                 let brush = CreateSolidBrush(cor_fundo);
                 let _ = FillRect(hdc, &rc_faixa, brush);
                 let _ = DeleteObject(brush);
+                if deve_liberar {
+                    let _ = ReleaseDC(hwnd_pai, hdc);
+                }
+                log_debug(&format!(
+                    "pintar_faixa_fundo_pai: HWND=0x{:X} y={} h={} cor=0x{:06X}",
+                    hwnd_pai.0 as usize, y_base, altura_barra, cor_fundo.0
+                ));
             }
+        }
+    }
+}
+
+/// Pinta a faixa atrás do TabControl na janela pai durante `WM_ERASEBKGND`.
+pub fn despachar_erase_faixa_barra(hwnd_pai: HWND, hdc: HDC) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !hdc.is_invalid() {
+            pintar_faixa_fundo_pai(hwnd_pai, Some(hdc));
         }
     }));
 }
