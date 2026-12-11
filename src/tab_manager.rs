@@ -2068,64 +2068,64 @@ impl TabManager {
 
         if usar_paleta_app {
             theme.bar_background = 0x00F5F6F8;
-            theme.inactive_tab_bg = 0x00EAECEF;
-            theme.inactive_tab_text = 0x00323130;
-            theme.hover_tab_text = 0x00201F1E;
+            theme.inactive_tab_bg = 0x00CDD4DE;
+            theme.inactive_tab_text = 0x001B1A19;
+            theme.hover_tab_text = 0x0011100F;
             match app_tipo {
                 TipoAppOffice::Word => {
                     theme.active_tab_bg = 0x00185ABD;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00D0E2FA;
-                    theme.tab_border = 0x00B8D0F0;
+                    theme.hover_tab_bg = 0x00BCCFEF;
+                    theme.tab_border = 0x008DA9D4;
                     theme.custom_accent_color = Some(0x00185ABD);
                 }
                 TipoAppOffice::Excel => {
                     theme.active_tab_bg = 0x00107C41;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00D4EDDA;
-                    theme.tab_border = 0x00A5D6A7;
+                    theme.hover_tab_bg = 0x00BCE0C6;
+                    theme.tab_border = 0x007BB888;
                     theme.custom_accent_color = Some(0x00107C41);
                 }
                 TipoAppOffice::PowerPoint => {
                     theme.active_tab_bg = 0x00C43E1C;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00FBDAD1;
-                    theme.tab_border = 0x00F5C8BC;
+                    theme.hover_tab_bg = 0x00F2C2B5;
+                    theme.tab_border = 0x00D89886;
                     theme.custom_accent_color = Some(0x00C43E1C);
                 }
                 TipoAppOffice::Access => {
                     theme.active_tab_bg = 0x00A4373A;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00F5D6D7;
-                    theme.tab_border = 0x00E8BFC1;
+                    theme.hover_tab_bg = 0x00E8BEC0;
+                    theme.tab_border = 0x00C98E91;
                     theme.custom_accent_color = Some(0x00A4373A);
                 }
                 TipoAppOffice::Project => {
                     theme.active_tab_bg = 0x0031752F;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00D8ECD7;
-                    theme.tab_border = 0x00BFDDBE;
+                    theme.hover_tab_bg = 0x00C2DEC0;
+                    theme.tab_border = 0x008BB889;
                     theme.custom_accent_color = Some(0x0031752F);
                 }
                 TipoAppOffice::Visio => {
                     theme.active_tab_bg = 0x003955A3;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00D8E0F4;
-                    theme.tab_border = 0x00BDCCEB;
+                    theme.hover_tab_bg = 0x00C0CCE8;
+                    theme.tab_border = 0x008E9FD1;
                     theme.custom_accent_color = Some(0x003955A3);
                 }
                 TipoAppOffice::Publisher => {
                     theme.active_tab_bg = 0x00008272;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00CCEBE7;
-                    theme.tab_border = 0x00A3DAD4;
+                    theme.hover_tab_bg = 0x00B4DFDA;
+                    theme.tab_border = 0x0078BEB6;
                     theme.custom_accent_color = Some(0x00008272);
                 }
                 TipoAppOffice::Desconhecido => {
                     theme.active_tab_bg = 0x00185ABD;
                     theme.active_tab_text = 0x00FFFFFF;
-                    theme.hover_tab_bg = 0x00D0E2FA;
-                    theme.tab_border = 0x00B8D0F0;
+                    theme.hover_tab_bg = 0x00BCCFEF;
+                    theme.tab_border = 0x008DA9D4;
                     theme.custom_accent_color = Some(0x00185ABD);
                 }
             }
