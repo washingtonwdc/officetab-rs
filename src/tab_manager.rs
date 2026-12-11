@@ -27,12 +27,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
+    BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CombineRgn,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreatePolygonRgn,
+    CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, FillRect, HDC, HGDIOBJ,
-    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon, RoundRect, SRCCOPY, ScreenToClient,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
+    DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, HDC, HGDIOBJ, HRGN,
+    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon, RGN_OR, RoundRect, SRCCOPY,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    UpdateWindow, WINDING,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -1154,6 +1156,7 @@ impl TabManager {
                 estado.ult_largura = largura_cliente;
                 estado.ult_altura = altura_cliente;
                 estado.ult_y_ribbon = y_ribbon;
+                aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
             }
 
             // Manter o TabControl no topo da Z-order sem disparar UpdateWindow dentro do lock
@@ -1311,6 +1314,7 @@ impl TabManager {
 
                     estado.doc_hwnds = novos_hwnds;
                     estado.titulos_cache = novos_titulos;
+                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
                     tab.repaint();
                 } else if let Some(pos) = estado.doc_hwnds.iter().position(|&h| h == hwnd)
                     && tab.get_selected_tab() != pos as i32
@@ -1428,21 +1432,7 @@ impl TabManager {
         }
 
         if draw.dwDrawStage == CDDS_PREPAINT {
-            unsafe {
-                // Preenche o fundo da barra de abas usando a paleta ativa do tema.
-                let bar_cr = COLORREF(crate::theme::Theme::to_colorref(theme.bar_background));
-                let brush = CreateSolidBrush(bar_cr);
-                let _ = FillRect(draw.hdc, &draw.rc, brush);
-                let _ = DeleteObject(brush);
-
-                // Linha de base / divisor inferior contínuo em toda a barra (1px)
-                let border_color = COLORREF(crate::theme::Theme::to_colorref(theme.tab_border));
-                let border_brush = CreateSolidBrush(border_color);
-                let mut line_rc = draw.rc;
-                line_rc.top = line_rc.bottom - 1;
-                let _ = FillRect(draw.hdc, &line_rc, border_brush);
-                let _ = DeleteObject(border_brush);
-            }
+            // Fundo transparente recortado via SetWindowRgn: apenas as abas aparecem
             return Some(CDRF_NOTIFYITEMDRAW);
         }
 
@@ -2937,6 +2927,98 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
             }
         }
         _ => {}
+    }
+}
+
+/// Recorta a janela do TabControl com `SetWindowRgn` exatamente no formato das abas
+/// e do botão '+', tornando todo o restante do fundo da barra 100% transparente.
+fn aplicar_regiao_transparente_abas(hwnd_tab: HWND, app_tipo: TipoAppOffice) {
+    unsafe {
+        if hwnd_tab.is_invalid() || !IsWindow(hwnd_tab).as_bool() {
+            return;
+        }
+        let mut rc_bar = RECT::default();
+        if GetClientRect(hwnd_tab, &mut rc_bar).is_err() || rc_bar.bottom <= rc_bar.top {
+            return;
+        }
+
+        let count = SendMessageW(
+            hwnd_tab,
+            windows::Win32::UI::Controls::TCM_GETITEMCOUNT,
+            WPARAM(0),
+            LPARAM(0),
+        )
+        .0 as i32;
+
+        if count <= 0 {
+            let empty = CreateRectRgn(0, 0, 0, 0);
+            if !empty.is_invalid() && SetWindowRgn(hwnd_tab, empty, true) == 0 {
+                let _ = DeleteObject(empty);
+            }
+            return;
+        }
+
+        let dpi_scale = |px: i32| -> i32 {
+            crate::tab_control::calcular_altura_por_dpi(hwnd_tab, px)
+        };
+        let margin_v = dpi_scale(2).max(2);
+        let margin_h = dpi_scale(2).max(1);
+        let pill_top = rc_bar.top + margin_v;
+        let pill_bottom = (rc_bar.bottom - margin_v).max(pill_top + 12);
+
+        let rgn_total = CreateRectRgn(0, 0, 0, 0);
+        if rgn_total.is_invalid() {
+            return;
+        }
+
+        for i in 0..count {
+            let mut item_rc = RECT::default();
+            let _ = SendMessageW(
+                hwnd_tab,
+                crate::tab_control::TCM_GETITEMRECT,
+                WPARAM(i as usize),
+                LPARAM(&mut item_rc as *mut _ as isize),
+            );
+            let left = item_rc.left + margin_h;
+            let right = (item_rc.right - margin_h).max(left + 12);
+
+            let rgn_item: HRGN = match app_tipo {
+                TipoAppOffice::Excel => {
+                    let slope = dpi_scale(7).min((right - left) / 4);
+                    let pts = [
+                        POINT { x: left, y: pill_bottom + 1 },
+                        POINT { x: left + slope, y: pill_top },
+                        POINT { x: right - slope + 1, y: pill_top },
+                        POINT { x: right + 1, y: pill_bottom + 1 },
+                    ];
+                    CreatePolygonRgn(&pts, WINDING)
+                }
+                TipoAppOffice::PowerPoint => {
+                    let slope = dpi_scale(8).min((right - left) / 4);
+                    let pts = [
+                        POINT { x: left, y: pill_bottom + 1 },
+                        POINT { x: left + slope, y: pill_top },
+                        POINT { x: right - slope + 1, y: pill_top },
+                        POINT { x: right + 1, y: pill_bottom + 1 },
+                    ];
+                    CreatePolygonRgn(&pts, WINDING)
+                }
+                _ => {
+                    let radius = dpi_scale(8).max(6);
+                    CreateRoundRectRgn(left, pill_top, right + 1, pill_bottom + 1, radius, radius)
+                }
+            };
+
+            if !rgn_item.is_invalid() {
+                let _ = CombineRgn(rgn_total, rgn_total, rgn_item, RGN_OR);
+                let _ = DeleteObject(rgn_item);
+            }
+        }
+
+        // Após SetWindowRgn com sucesso, o sistema operacional assume a posse de rgn_total
+        if SetWindowRgn(hwnd_tab, rgn_total, true) == 0 {
+            let _ = DeleteObject(rgn_total);
+        }
     }
 }
 
