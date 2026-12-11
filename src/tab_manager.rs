@@ -785,16 +785,27 @@ impl TabManager {
     }
 
     /// Retorna a altura da barra de abas configurada escalonada pelo DPI da janela especificada.
+    /// No Microsoft Word, aplica acréscimo de 30% na altura vertical das abas.
     pub fn obter_altura_barra(&self, hwnd: HWND) -> i32 {
-        let base = if self.config.general.tab_bar_height > 0 {
+        let base_cfg = if self.config.general.tab_bar_height > 0 {
             self.config.general.tab_bar_height
         } else if self.config.theme.tab_height > 0 {
             self.config.theme.tab_height
         } else {
             ALTURA_BARRA_ABAS
         };
+        let app_tipo = if !hwnd.is_invalid() {
+            obter_tipo_app(&extrair_classe_janela(hwnd))
+        } else {
+            TipoAppOffice::Desconhecido
+        };
+        let base = if app_tipo == TipoAppOffice::Word {
+            (base_cfg * 13 + 5) / 10
+        } else {
+            base_cfg
+        };
         let altura = crate::tab_control::calcular_altura_por_dpi(hwnd, base);
-        altura.clamp(20, 96)
+        altura.clamp(20, 120)
     }
 
     /// Recarrega as configurações persistidas do registro (temas, posicionamento, etc.).
@@ -1461,8 +1472,8 @@ impl TabManager {
             };
             let margin_v = dpi_scale(2).max(2);
             let margin_h = dpi_scale(2).max(1);
-            let pill_top = rc.top.max(rc_bar.top) + margin_v;
-            let pill_bottom = (rc.bottom.min(rc_bar.bottom) - margin_v).max(pill_top + 12);
+            let pill_top = rc_bar.top + margin_v;
+            let pill_bottom = (rc_bar.bottom - margin_v).max(pill_top + 12);
             let pill_rc = RECT {
                 left: rc.left + margin_h,
                 top: pill_top,
@@ -2293,8 +2304,8 @@ impl TabManager {
                     let _ = unsafe { GetClientRect(hwnd_tab, &mut rc_bar) };
                     let margin_v = dpi_scale(3).max(2);
                     let margin_h = dpi_scale(3).max(2);
-                    let pill_top = rc_tab.top.max(rc_bar.top) + margin_v;
-                    let pill_bottom = (rc_tab.bottom.min(rc_bar.bottom) - margin_v).max(pill_top + 12);
+                    let pill_top = rc_bar.top + margin_v;
+                    let pill_bottom = (rc_bar.bottom - margin_v).max(pill_top + 12);
                     let close_size = dpi_scale(16);
                     let close_margin = dpi_scale(6);
                     let close_x = (rc_tab.right - margin_h) - close_size - close_margin;
