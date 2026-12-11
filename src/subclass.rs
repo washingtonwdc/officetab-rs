@@ -137,6 +137,7 @@ fn procedimento_subclass_interno(
 ) -> LRESULT {
     const WM_DESTROY: u32 = 0x0002;
     const WM_SIZE: u32 = 0x0005;
+    const WM_ERASEBKGND: u32 = 0x0014;
     const WM_WINDOWPOSCHANGED: u32 = 0x0047;
     const WM_NOTIFY: u32 = 0x004E;
     const WM_NCDESTROY: u32 = 0x0082;
@@ -154,6 +155,13 @@ fn procedimento_subclass_interno(
         WM_TIMER if wparam.0 == crate::tab_manager::OFFICETAB_TIMER_ID => {
             crate::tab_manager::despachar_timer(hwnd);
             return LRESULT(0);
+        }
+
+        WM_ERASEBKGND => {
+            let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            crate::tab_manager::despachar_erase_faixa_barra(hwnd, hdc);
+            return res;
         }
 
         // WM_SIZE / WM_WINDOWPOSCHANGED: redimensionamento da janela do Office

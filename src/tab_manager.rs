@@ -31,10 +31,10 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreatePolygonRgn,
     CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, HDC, HGDIOBJ, HRGN,
-    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon, RGN_OR, RoundRect, SRCCOPY,
-    ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
-    UpdateWindow, WINDING,
+    DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, FillRect, GetDC, GetPixel, HDC,
+    HGDIOBJ, HRGN, InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon, RGN_OR, ReleaseDC,
+    RoundRect, SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn,
+    TRANSPARENT, UpdateWindow, WINDING,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -3322,6 +3322,57 @@ pub fn obter_ou_criar_gerenciador() {
 // ---------------------------------------------------------------------------
 // Despacho de eventos de janela (thread de UI do Office)
 // ---------------------------------------------------------------------------
+
+/// Pinta a faixa atrás do TabControl na janela pai usando a cor real amostrada
+/// da interface do Office logo acima da barra, eliminando faixas brancas ao alternar.
+pub fn despachar_erase_faixa_barra(hwnd_pai: HWND, hdc: HDC) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if hdc.is_invalid() || hwnd_pai.is_invalid() {
+            return;
+        }
+        let faixa_opt = {
+            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref manager) = *guard
+                && let Some(estado) = manager.estados.get(&(hwnd_pai.0 as isize))
+                && let Some(ref tab) = estado.tab_control
+                && unsafe { IsWindowVisible(tab.hwnd).as_bool() }
+            {
+                let h = manager.obter_altura_barra(hwnd_pai);
+                Some((estado.y_base, h, estado.ult_largura))
+            } else {
+                None
+            }
+        };
+
+        if let Some((y_base, altura_barra, largura)) = faixa_opt
+            && largura > 0
+            && altura_barra > 0
+        {
+            unsafe {
+                // Amostra o pixel da interface do Office logo acima da barra de abas
+                let mut cor_fundo = COLORREF(0x00F3F3F3);
+                let hdc_win = GetDC(hwnd_pai);
+                if !hdc_win.is_invalid() {
+                    let y_sample = (y_base - 6).max(2);
+                    let px = GetPixel(hdc_win, 8, y_sample);
+                    let _ = ReleaseDC(hwnd_pai, hdc_win);
+                    if px.0 != u32::MAX {
+                        cor_fundo = px;
+                    }
+                }
+                let rc_faixa = RECT {
+                    left: 0,
+                    top: y_base,
+                    right: largura,
+                    bottom: y_base + altura_barra,
+                };
+                let brush = CreateSolidBrush(cor_fundo);
+                let _ = FillRect(hdc, &rc_faixa, brush);
+                let _ = DeleteObject(brush);
+            }
+        }
+    }));
+}
 
 /// Chamado via WM_TIMER. Blindado com catch_unwind.
 pub fn despachar_timer(hwnd: HWND) {
