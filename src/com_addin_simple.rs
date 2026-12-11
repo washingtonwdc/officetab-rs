@@ -25,7 +25,7 @@ use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::Com::{
     DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, IClassFactory, IClassFactory_Impl, IDispatch,
 };
-use windows::Win32::System::Variant::{VT_DISPATCH, VariantClear};
+use windows::Win32::System::Variant::{VT_BSTR, VT_DISPATCH, VT_I2, VT_I4, VariantClear};
 use windows::core::{
     Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Result, VARIANT, implement, w,
 };
@@ -193,6 +193,304 @@ pub fn criar_documento_com() -> bool {
         }
 
         crate::tab_manager::log_debug("criar_documento_com: nenhuma colecao Office respondeu");
+        false
+    }
+}
+
+/// Normaliza nomes de documentos/pastas de trabalho para comparação tolerante.
+fn normalizar_nome_workbook(nome: &str) -> String {
+    let mut s = nome.trim().to_ascii_lowercase();
+    for sufixo in [
+        " - somente leitura",
+        " [somente leitura]",
+        " [read-only]",
+        " [modo de compatibilidade]",
+        " [compatibility mode]",
+        " - salvo",
+        " - saved",
+    ] {
+        if let Some(base) = s.strip_suffix(sufixo) {
+            s = base.trim().to_string();
+        }
+    }
+    for ext in [
+        ".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".ods", ".docx", ".docm", ".doc", ".rtf",
+        ".pptx", ".pptm", ".ppt",
+    ] {
+        if let Some(base) = s.strip_suffix(ext) {
+            s = base.to_string();
+            break;
+        }
+    }
+    s
+}
+
+/// Fecha exclusivamente o documento/pasta/apresentação correspondente a `titulo_alvo`
+/// via COM (`Workbooks(i).Close()`, `Documents(i).Close()`, `Presentations(i).Close()`),
+/// sem nunca encerrar o processo inteiro do aplicativo Office.
+pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
+    let guard = match OFFICE_APP_DISPATCH.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    let raw_ptr = match *guard {
+        Some(p) => p as *mut c_void,
+        None => {
+            crate::tab_manager::log_debug("fechar_documento_com: OFFICE_APP_DISPATCH é None");
+            return false;
+        }
+    };
+    drop(guard);
+
+    #[repr(C)]
+    union VariantData {
+        ptr: *mut c_void,
+        bstr: *const u16,
+        i32_val: i32,
+        i16_val: i16,
+    }
+
+    #[repr(C)]
+    struct RawVariant {
+        vt: u16,
+        r1: u16,
+        r2: u16,
+        r3: u16,
+        data: VariantData,
+        extra: usize,
+    }
+
+    unsafe {
+        let app = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<*mut c_void, IDispatch>(
+            &raw_ptr,
+        ));
+
+        let colecoes = [w!("Workbooks"), w!("Documents"), w!("Presentations")];
+        let dp_vazio = DISPPARAMS::default();
+
+        for nome_col in colecoes {
+            let mut dispid_wbs = 0i32;
+            if app
+                .GetIDsOfNames(&GUID::zeroed(), &nome_col, 1, 0, &mut dispid_wbs)
+                .is_err()
+            {
+                continue;
+            }
+
+            let mut res_wbs = VARIANT::default();
+            if app
+                .Invoke(
+                    dispid_wbs,
+                    &GUID::zeroed(),
+                    0,
+                    DISPATCH_PROPERTYGET,
+                    &dp_vazio,
+                    Some(&mut res_wbs),
+                    None,
+                    None,
+                )
+                .is_err()
+            {
+                let _ = VariantClear(&mut res_wbs);
+                continue;
+            }
+
+            let raw_wbs = &res_wbs as *const VARIANT as *const RawVariant;
+            if (*raw_wbs).vt != VT_DISPATCH.0 || (*raw_wbs).data.ptr.is_null() {
+                let _ = VariantClear(&mut res_wbs);
+                continue;
+            }
+
+            let wbs = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<
+                *mut c_void,
+                IDispatch,
+            >(&(*raw_wbs).data.ptr));
+
+            // Obter Count
+            let mut dispid_count = 0i32;
+            let nome_count = w!("Count");
+            let mut count = 0i32;
+            if wbs
+                .GetIDsOfNames(&GUID::zeroed(), &nome_count, 1, 0, &mut dispid_count)
+                .is_ok()
+            {
+                let mut res_count = VARIANT::default();
+                if wbs
+                    .Invoke(
+                        dispid_count,
+                        &GUID::zeroed(),
+                        0,
+                        DISPATCH_PROPERTYGET,
+                        &dp_vazio,
+                        Some(&mut res_count),
+                        None,
+                        None,
+                    )
+                    .is_ok()
+                {
+                    let rc = &res_count as *const VARIANT as *const RawVariant;
+                    if (*rc).vt == VT_I4.0 {
+                        count = (*rc).data.i32_val;
+                    } else if (*rc).vt == VT_I2.0 {
+                        count = (*rc).data.i16_val as i32;
+                    }
+                }
+                let _ = VariantClear(&mut res_count);
+            }
+
+            crate::tab_manager::log_debug(&format!(
+                "fechar_documento_com: buscando '{}' entre {} itens",
+                titulo_alvo, count
+            ));
+
+            if count <= 0 {
+                let _ = VariantClear(&mut res_wbs);
+                return false;
+            }
+
+            let mut dispid_item = 0i32;
+            let nome_item = w!("Item");
+            if wbs
+                .GetIDsOfNames(&GUID::zeroed(), &nome_item, 1, 0, &mut dispid_item)
+                .is_err()
+            {
+                let _ = VariantClear(&mut res_wbs);
+                continue;
+            }
+
+            let alvo_norm = normalizar_nome_workbook(titulo_alvo);
+            let mut fechou = false;
+
+            for idx in 1..=count {
+                let mut arg_idx = VARIANT::default();
+                {
+                    let raw_arg = &mut arg_idx as *mut VARIANT as *mut RawVariant;
+                    (*raw_arg).vt = VT_I4.0;
+                    (*raw_arg).data.i32_val = idx;
+                }
+                let dp_item = DISPPARAMS {
+                    rgvarg: &mut arg_idx as *mut VARIANT,
+                    cArgs: 1,
+                    ..Default::default()
+                };
+
+                let mut res_wb = VARIANT::default();
+                let hr_item = wbs.Invoke(
+                    dispid_item,
+                    &GUID::zeroed(),
+                    0,
+                    DISPATCH_PROPERTYGET | DISPATCH_METHOD,
+                    &dp_item,
+                    Some(&mut res_wb),
+                    None,
+                    None,
+                );
+                let _ = VariantClear(&mut arg_idx);
+
+                if hr_item.is_err() {
+                    let _ = VariantClear(&mut res_wb);
+                    continue;
+                }
+
+                let raw_wb = &res_wb as *const VARIANT as *const RawVariant;
+                if (*raw_wb).vt != VT_DISPATCH.0 || (*raw_wb).data.ptr.is_null() {
+                    let _ = VariantClear(&mut res_wb);
+                    continue;
+                }
+
+                let wb = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<
+                    *mut c_void,
+                    IDispatch,
+                >(&(*raw_wb).data.ptr));
+
+                let mut wb_name = String::new();
+                let mut dispid_name = 0i32;
+                let nome_prop = w!("Name");
+                if wb
+                    .GetIDsOfNames(&GUID::zeroed(), &nome_prop, 1, 0, &mut dispid_name)
+                    .is_ok()
+                {
+                    let mut res_name = VARIANT::default();
+                    if wb
+                        .Invoke(
+                            dispid_name,
+                            &GUID::zeroed(),
+                            0,
+                            DISPATCH_PROPERTYGET,
+                            &dp_vazio,
+                            Some(&mut res_name),
+                            None,
+                            None,
+                        )
+                        .is_ok()
+                    {
+                        let rn = &res_name as *const VARIANT as *const RawVariant;
+                        if (*rn).vt == VT_BSTR.0 && !(*rn).data.bstr.is_null() {
+                            let ptr = (*rn).data.bstr;
+                            let mut len = 0usize;
+                            while *ptr.add(len) != 0 && len < 512 {
+                                len += 1;
+                            }
+                            let slice = std::slice::from_raw_parts(ptr, len);
+                            wb_name = String::from_utf16_lossy(slice);
+                        }
+                    }
+                    let _ = VariantClear(&mut res_name);
+                }
+
+                let wb_norm = normalizar_nome_workbook(&wb_name);
+                let corresponde = count == 1
+                    || wb_name.eq_ignore_ascii_case(titulo_alvo)
+                    || (!alvo_norm.is_empty() && wb_norm == alvo_norm);
+
+                crate::tab_manager::log_debug(&format!(
+                    "fechar_documento_com: idx={} name='{}' (norm='{}') alvo_norm='{}' match={}",
+                    idx, wb_name, wb_norm, alvo_norm, corresponde
+                ));
+
+                if corresponde {
+                    let mut dispid_close = 0i32;
+                    let nome_close = w!("Close");
+                    if wb
+                        .GetIDsOfNames(&GUID::zeroed(), &nome_close, 1, 0, &mut dispid_close)
+                        .is_ok()
+                    {
+                        let mut res_close = VARIANT::default();
+                        let hr_close = wb.Invoke(
+                            dispid_close,
+                            &GUID::zeroed(),
+                            0,
+                            DISPATCH_METHOD,
+                            &dp_vazio,
+                            Some(&mut res_close),
+                            None,
+                            None,
+                        );
+                        let _ = VariantClear(&mut res_close);
+                        if hr_close.is_ok() {
+                            crate::tab_manager::log_debug(&format!(
+                                "fechar_documento_com: '{}' fechado com SUCESSO via COM!",
+                                wb_name
+                            ));
+                            fechou = true;
+                        } else {
+                            crate::tab_manager::log_debug(&format!(
+                                "fechar_documento_com: Invoke(Close) falhou: {:?}",
+                                hr_close
+                            ));
+                        }
+                    }
+                    let _ = VariantClear(&mut res_wb);
+                    break;
+                }
+
+                let _ = VariantClear(&mut res_wb);
+            }
+
+            let _ = VariantClear(&mut res_wbs);
+            return fechou;
+        }
+
         false
     }
 }

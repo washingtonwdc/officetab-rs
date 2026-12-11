@@ -1,10 +1,12 @@
-# API pública
+# API Pública — OfficeTab-rs
 
-Esta API é Windows-only. As estruturas persistidas derivam `Serialize` e `Deserialize`; use os métodos de importação para validar e migrar dados externos.
+Esta API é destinada exclusivamente ao ambiente **Windows (x64)**. As estruturas de configuração derivam `Serialize` e `Deserialize`; utilize as funções de importação para validar e migrar dados externos com segurança.
 
-## Configuração
+---
 
-`persistence::OfficeTabConfig` contém as opções gerais, o tema, atalhos, favoritos, documentos recentes e grupos de abas. `OfficeTabConfig::default()` cria os padrões atuais.
+## 1. Configuração e Persistência (`persistence`)
+
+`persistence::OfficeTabConfig` agrega configurações gerais, tema, atalhos, favoritos, documentos recentes e grupos de abas. `OfficeTabConfig::default()` instancia os padrões atuais (incluindo `tab_bar_height = 30`).
 
 ```rust
 use officetab_rs::persistence::{
@@ -24,24 +26,57 @@ let mut restored = import_config_from_file(std::path::Path::new("config.json"))?
 import_favorites_from_file(&mut restored, std::path::Path::new("favorites.json"))?;
 ```
 
-`load_effective_config` e `save_effective_config` escolhem o JSON portátil ao lado do módulo se ele existir; caso contrário, usam HKCU. `load_config` e `save_config` acessam o Registro diretamente. `migrate_config` valida JSON e migra esquemas anteriores.
+- `load_effective_config` / `save_effective_config`: priorizam o arquivo JSON portátil ao lado da DLL, se existir; caso contrário, utilizam o Registro do Windows (`HKCU\Software\OfficeTab`, incluindo `CustomAccentColor`).
+- `load_config` / `save_config`: acessam diretamente o Registro.
+- `migrate_config`: valida o esquema JSON e aplica migrações de versão.
 
-## Temas
+---
 
-`theme::Theme::presets()` lista os presets disponíveis; `find_preset(name)` procura um tema pelo nome e `for_app(OfficeApp)` retorna a paleta recomendada por produto. `Theme::to_colorref` converte RGB para a ordem de bytes usada pelo GDI.
+## 2. Temas e Aparência (`theme`)
 
-Para ativar as paletas por aplicativo, defina `config.general.adaptive_theme_by_app = true` e salve a configuração. O add-in aplica as cores base, selecionada e hover por custom draw do controle de abas.
+- `theme::Theme::presets()`: retorna todos os presets integrados.
+- `theme::Theme::find_preset(name)`: busca um preset pelo nome.
+- `theme::Theme::for_app(OfficeApp)`: retorna a paleta adaptativa recomendada por aplicativo.
+- `theme::Theme::to_colorref(rgb)`: converte `0x00RRGGBB` para o formato `COLORREF` (`0x00BBGGRR`) do GDI.
 
-## Add-in e janelas
+O controle de abas renderiza com *double-buffering* em memória (`BitBlt`) e suporta etiquetas coloridas individuais por janela via `TabManager::definir_etiqueta_cor_aba`.
 
-`implementation::OfficeTab::new()` cria o orquestrador. `initialize()` inicia a detecção de janelas; `shutdown()` remove hook, timer, subclasses e controles. As operações Win32 de janela devem ser chamadas na thread proprietária do Office.
+---
 
-`tab_manager::obter_tipo_app` converte classes de janela conhecidas em `TipoAppOffice`. `listar_janelas_processo` enumera apenas janelas visíveis do processo atual. `OFFICETAB_TIMER_ID` identifica o timer de cada janela monitorada.
+## 3. Automação COM (`com_addin_simple`)
 
-## Persistência de licença
+- `criar_documento_com() -> bool`: cria um novo arquivo nativamente via `IDispatch` (`Documents.Add`, `Workbooks.Add`, `Presentations.Add` ou `Projects.Add`).
+- `fechar_documento_com(titulo_alvo: &str) -> bool`: fecha exclusivamente o documento/pasta/apresentação correspondente via `Workbooks(i).Close()`, `Documents(i).Close()` ou `Presentations(i).Close()`, preservando o aplicativo aberto.
 
-`license` é experimental e não participa da ativação do add-in. A chave de validação embutida no código não é privada e o hash auxiliar não é assinatura. Não use essa API para licenças comerciais ou para proteger dados.
+---
 
-## Resultados de erro
+## 4. Gerenciamento de Janelas e Abas (`implementation`, `tab_manager`)
 
-APIs Win32 retornam `windows::core::Result`. Configuração inválida e JSON incompatível retornam erro antes de serem aplicados. Chamadas COM exportadas convertem falhas internas em HRESULT para preservar o ABI do Office.
+- `implementation::OfficeTab::new()`: cria o orquestrador principal do suplemento.
+- `initialize()` / `shutdown()`: iniciam e encerram o `WinEventHook`, timers, subclasses e controles de abas. Todas as operações Win32 de janela devem executar na thread de UI proprietária do Office.
+- `tab_manager::obter_tipo_app(classe)`: converte a classe Win32 (`OpusApp`, `XLMAIN`, `PPTFrameClass`, `OMain`, `WINPROJ`, `VISIOA`, `MSPUB`, etc.) em `TipoAppOffice`.
+- `tab_manager::listar_janelas_processo()`: enumera as janelas Office do processo atual (incluindo janelas ocultas gerenciadas pelo Modo Janela Única).
+- `TabManager::reordenar_aba(de_idx, para_idx)`: reordena a posição fixa das abas em `ordem_global` via *drag-and-drop* e sincroniza todas as janelas.
+- Mensagens customizadas `WM_APP` despachadas fora do lock global:
+  - `WM_OFFICETAB_INICIALIZAR` (`WM_APP + 0x01`)
+  - `WM_OFFICETAB_RECARREGAR` (`WM_APP + 0x02`)
+  - `WM_OFFICETAB_NOVO_DOC` (`WM_APP + 0x03`)
+  - `WM_OFFICETAB_ALTERNAR` (`WM_APP + 0x04`)
+  - `WM_OFFICETAB_FECHAR_DOC` (`WM_APP + 0x05`)
+
+### Log de Diagnóstico
+`tab_manager::log_debug` só escreve em disco quando a variável de ambiente `OFFICETAB_DEBUG` está definida, evitando I/O síncrono na thread de UI em produção.
+
+---
+
+## 5. Persistência de Licença (`license`)
+
+O módulo `license` é experimental e não restringe o carregamento do suplemento. Não utilize esta interface para proteção comercial de licenças.
+
+---
+
+## 6. Tratamento de Erros
+
+- Chamadas Win32 retornam `windows::core::Result`.
+- Configurações inválidas ou JSON malformado retornam erro antes da persistência.
+- Pontos de entrada COM exportados e callbacks Win32 são protegidos por `std::panic::catch_unwind` e convertem falhas em `HRESULT`, garantindo estabilidade do processo hospedeiro do Office.

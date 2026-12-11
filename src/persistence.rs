@@ -80,7 +80,7 @@ pub struct GeneralConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            tab_bar_height: 44,
+            tab_bar_height: 30,
             multiline_tabs: true,
             tab_position: 0, // Top
             show_close_button: true,
@@ -837,6 +837,11 @@ pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
     set_dword_value(k_theme, "Multiline", t.multiline as u32)?;
     set_dword_value(k_theme, "ShowCloseButton", t.show_close_button as u32)?;
     set_dword_value(k_theme, "ModernTheme", t.modern_theme as u32)?;
+    set_dword_value(
+        k_theme,
+        "CustomAccentColor",
+        t.custom_accent_color.unwrap_or(0xFFFFFFFF),
+    )?;
     unsafe {
         let _ = RegCloseKey(k_theme);
     }
@@ -969,6 +974,9 @@ pub fn load_config() -> OfficeTabConfig {
         }
         if let Ok(v) = get_dword_value(k_theme, "FontSize") {
             t.font_size = v;
+        }
+        if let Ok(v) = get_dword_value(k_theme, "CustomAccentColor") {
+            t.custom_accent_color = if v == 0xFFFFFFFF { None } else { Some(v) };
         }
         if let Ok(v) = get_dword_value(k_theme, "TabHeight") {
             t.tab_height = v as i32;
@@ -1191,7 +1199,7 @@ mod tests {
     #[test]
     fn test_default_config() {
         let cfg = OfficeTabConfig::default();
-        assert_eq!(cfg.general.tab_bar_height, 44);
+        assert_eq!(cfg.general.tab_bar_height, 30);
         assert!(cfg.general.multiline_tabs);
         assert_eq!(cfg.general.language, "pt");
         assert!(!cfg.general.adaptive_theme_by_app);

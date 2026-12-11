@@ -87,18 +87,18 @@ O OfficeTab-rs é uma implementação *clean-room* em **Rust** que transforma a 
 
 | Arquivo / Módulo | Linhas | Responsabilidade Técnica |
 | :--- | :--- | :--- |
-| [`src/lib.rs`](file:///C:/Users/washi/officetab-rs/src/lib.rs) | ~220 | Ponto de entrada do DLL (`DllGetClassObject`, `DllCanUnloadNow`, `DllRegisterServer`, `DllUnregisterServer`, `DllInstall`). |
-| [`src/com_addin_simple.rs`](file:///C:/Users/washi/officetab-rs/src/com_addin_simple.rs) | ~180 | Implementação das interfaces COM `IClassFactory` e `IDTExtensibility2` com vtables puras em Rust. |
-| [`src/implementation.rs`](file:///C:/Users/washi/officetab-rs/src/implementation.rs) | ~200 | Orquestrador principal da extensão, gerenciando o ciclo de vida inicialização/término. |
-| [`src/tab_manager.rs`](file:///C:/Users/washi/officetab-rs/src/tab_manager.rs) | ~2500 | **Coração do projeto (`TOTWindowsManager`)**: detecção dos 7 apps, cálculo de alturas, WinEventHook, Single Window Mode, atalhos de teclado e menu de contexto. |
-| [`src/tab_control.rs`](file:///C:/Users/washi/officetab-rs/src/tab_control.rs) | ~1100 | Envolvimento de `SysTabControl32`, renderização GDI Custom Draw, cantos arredondados, hit-testing de abas e botão de fechar (`×`). |
-| [`src/subclass.rs`](file:///C:/Users/washi/officetab-rs/src/subclass.rs) | ~180 | Gerenciador de subclassing de janelas usando `ComCtl32.dll` (`SetWindowSubclass`, `DefSubclassProc`). |
-| [`src/theme.rs`](file:///C:/Users/washi/officetab-rs/src/theme.rs) | ~800 | Sistema completo de temas e paletas de cores (Presets Light, Dark, Word Blue, Excel Green, etc.) com conversões GDI `COLORREF`. |
-| [`src/persistence.rs`](file:///C:/Users/washi/officetab-rs/src/persistence.rs) | ~700 | Gerenciador de configurações em `HKCU\Software\OfficeTabRs` e exportação/importação de configurações e favoritos via JSON. |
-| [`src/registry_simple.rs`](file:///C:/Users/washi/officetab-rs/src/registry_simple.rs) | ~220 | Manipulação das chaves do Registro do Windows para registro COM e ativação nos 7 aplicativos do Office. |
-| [`src/license.rs`](file:///C:/Users/washi/officetab-rs/src/license.rs) | ~500 | Validador offline de licenças e trial (100% local, sem telemetria nem conexões externas). |
-| [`src/utils.rs`](file:///C:/Users/washi/officetab-rs/src/utils.rs) | ~300 | Utilitários Win32, manipulação de texto Unicode UTF-16, Clipboard e cálculo de DPI. |
-| [`src/config_main.rs`](file:///C:/Users/washi/officetab-rs/src/config_main.rs) | ~400 | Interface gráfica nativa do utilitário `officetab-config.exe`. |
+| [`src/lib.rs`](../src/lib.rs) | ~220 | Ponto de entrada da DLL (`DllGetClassObject`, `DllCanUnloadNow`, `DllRegisterServer`, `DllUnregisterServer`, `DllInstall`). |
+| [`src/com_addin_simple.rs`](../src/com_addin_simple.rs) | ~750 | Implementação das interfaces COM `IClassFactory` e `IDTExtensibility2` com vtables puras em Rust e automação COM (`criar_documento_com`, `fechar_documento_com`). |
+| [`src/implementation.rs`](../src/implementation.rs) | ~90 | Orquestrador principal da extensão, gerenciando o ciclo de vida inicialização/término. |
+| [`src/tab_manager.rs`](../src/tab_manager.rs) | ~4100 | **Coração do projeto (`TabManager`)**: detecção dos 7 apps, Modo Janela Única, `ordem_global`, etiquetas coloridas por aba, double-buffering GDI, atalhos e menu de contexto fora do lock. |
+| [`src/tab_control.rs`](../src/tab_control.rs) | ~730 | Wrapper de `SysTabControl32`, `WM_ERASEBKGND` bloqueado, `BeginPaint`/`EndPaint`, arrastar e largar (`drag-and-drop`) e medição por DPI. |
+| [`src/subclass.rs`](../src/subclass.rs) | ~265 | Gerenciador de subclassing de janelas usando `ComCtl32.dll` (`SetWindowSubclass`, `DefSubclassProc`) e despacho de mensagens `WM_APP`. |
+| [`src/theme.rs`](../src/theme.rs) | ~980 | Sistema completo de temas e paletas de cores (Presets Light, Dark, Word Blue, Excel Green, etc.) com conversões GDI `COLORREF`. |
+| [`src/persistence.rs`](../src/persistence.rs) | ~1430 | Gerenciador de configurações em `HKCU\Software\OfficeTab` (incluindo `CustomAccentColor`) e exportação/importação JSON portátil. |
+| [`src/registry_simple.rs`](../src/registry_simple.rs) | ~220 | Manipulação das chaves do Registro do Windows para registro COM e ativação nos 7 aplicativos do Office. |
+| [`src/license.rs`](../src/license.rs) | ~700 | Módulo experimental de persistência offline de licença (100% local, sem telemetria nem conexões externas). |
+| [`src/utils.rs`](../src/utils.rs) | ~300 | Utilitários Win32, manipulação de texto Unicode UTF-16, Clipboard e cálculo de DPI. |
+| [`src/config_main.rs`](../src/config_main.rs) | ~420 | Interface gráfica nativa do utilitário `officetab-config.exe`. |
 
 ---
 
@@ -112,10 +112,10 @@ Get-Process winword, excel, powerpnt -ErrorAction SilentlyContinue | Stop-Proces
 
 # 2. Formatar e validar código com clippy
 cargo fmt
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
 
-# 3. Rodar suíte de testes unitários (51 testes)
-cargo test --lib
+# 3. Rodar suíte de testes unitários (52 testes)
+cargo test --all-targets
 
 # 4. Compilar DLL em release
 cargo build --release
@@ -128,12 +128,13 @@ start winword
 ```
 
 ### Inspecionando Logs em Tempo Real
-O OfficeTab-rs grava informações de diagnóstico e eventos no arquivo de log:
-- **Local do log:** `C:\Users\<Usuario>\officetab-rs\officetab.log` (ou no diretório configurado via registro).
-- Para monitorar o log em tempo real enquanto interage com o Office:
-  ```powershell
-  Get-Content -Path .\officetab.log -Wait -Tail 30
-  ```
+Por desempenho na thread de UI, a gravação de logs em disco fica **desativada por padrão**. Para habilitar o log diagnóstico:
+```powershell
+$env:OFFICETAB_DEBUG = "1"
+start excel
+Get-Content -Path .\officetab.log -Wait -Tail 30
+```
+- **Local do log:** `officetab.log` no mesmo diretório de `officetab_rs.dll`.
 
 ---
 
@@ -184,30 +185,24 @@ Execute o script de diagnóstico ou o instalador:
 # ou:
 .\Instalar.bat
 ```
-O script [`Instalar-OfficeTab.ps1`](file:///C:/Users/washi/officetab-rs/Instalar-OfficeTab.ps1) já detecta e limpa automaticamente qualquer entrada relacionada ao OfficeTab dessa chave.
+O script [`Instalar-OfficeTab.ps1`](../Instalar-OfficeTab.ps1) já detecta e limpa automaticamente qualquer entrada relacionada ao OfficeTab dessa chave.
 
 ---
 
-## 7. Guia de Testes Automatizados e com Frida
+## 7. Guia de Testes Automatizados
 
 ### Testes Unitários Nativos
-O projeto conta com **51 testes unitários** cobrindo:
+O projeto conta com **52 testes unitários** cobrindo:
 - Verificação de ponteiros e chamadas COM (`DllGetClassObject`, `IClassFactory`, `QueryInterface`, `OnConnection`).
 - Detecção e limpeza de nomes de documentos para todos os 7 aplicativos.
 - Conversão e renderização de cores GDI, temas e presets.
 - Serialização e migração de configurações JSON e favoritos.
 - Cálculo de escalonamento por DPI e alinhamento de abas.
 
-Para executar todos os testes:
+Para executar todos os testes e verificação estrita de lint:
 ```powershell
-cargo test --lib
-```
-
-### Testes com Frida (Dynamic Hooking)
-Scripts para interceptação dinâmica estão disponíveis em `default-workspace/frida_runtime/`:
-```powershell
-cd C:\Users\washi\OneDrive\Documentos\deepseek-harness\default-workspace\frida_runtime
-.\EXECUTE_NOW.ps1 -App excel
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
 ```
 
 ---
@@ -237,9 +232,10 @@ Estamos abertos a contribuições em qualquer uma das áreas abaixo:
 Ao contribuir com código para o OfficeTab-rs, siga rigorosamente estas diretrizes:
 
 1. **Thread Safety de UI:** Nunca invoque funções que criem, redimensionem ou destruam `HWND`s fora da thread principal de UI do Office. Toda manipulação de janela deve ocorrer no contexto da mensagem tratada ou postada via `PostMessageW`.
-2. **Clean Teardown:** Sempre limpe subclasses (`RemoveWindowSubclass`), feche timers (`KillTimer`), libere pincéis GDI (`DeleteObject`) e desmarque hooks no encerramento.
-3. **Privacidade Total:** Zero telemetria. O OfficeTab-rs não realiza conexões de rede, não consulta servidores remotos e armazena suas configurações localmente.
-4. **Clean-Room Implementation:** Todo código deve ser autoral, original e licenciado sob Apache-2.0. Nunca incorpore código descompilado de softwares proprietários.
+2. **Sem Reentrância sob Lock Global:** Nunca invoque `UpdateWindow`, `TrackPopupMenu` ou chamadas COM (`Workbook.Close`) enquanto `GLOBAL_TAB_MANAGER` estiver travado. Libere o `MutexGuard` antes de disparar repinturas síncronas ou diálogos modais.
+3. **Clean Teardown:** Sempre limpe subclasses (`RemoveWindowSubclass`), feche timers (`KillTimer`), libere pincéis/bitmaps/fontes GDI (`DeleteObject`/`DeleteDC`) e desmarque hooks no encerramento.
+4. **Privacidade Total:** Zero telemetria. O OfficeTab-rs não realiza conexões de rede, não consulta servidores remotos e armazena suas configurações localmente.
+5. **Clean-Room Implementation:** Todo código deve ser autoral, original e licenciado sob Apache-2.0. Nunca incorpore código descompilado de softwares proprietários.
 
 ---
 

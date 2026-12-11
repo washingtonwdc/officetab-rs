@@ -16,10 +16,9 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
-    DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FW_NORMAL,
-    GetDC, GetStockObject, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, ReleaseDC,
-    UpdateWindow, ValidateRect,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET,
+    DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject, EndPaint, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD,
+    GetStockObject, HFONT, HGDIOBJ, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -32,7 +31,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DestroyWindow, GetClientRect, HMENU, HWND_TOP, MoveWindow,
+    CreateWindowExW, DestroyWindow, GetClientRect, HMENU, HWND_TOP, MoveWindow, SWP_NOACTIVATE,
     SW_SHOW, SWP_SHOWWINDOW, SendMessageW, SetWindowPos,
     ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_VISIBLE,
@@ -172,15 +171,40 @@ impl TabControl {
                 hwnd.0 as usize
             ));
 
-            // Aplicar fonte nítida padrão da interface do Windows
-            let hfont = GetStockObject(DEFAULT_GUI_FONT);
+            // Aplicar fonte Segoe UI nítida compatível com o desenho customizado (evita medição estreita)
+            let hfont = CreateFontW(
+                -calcular_altura_por_dpi(hwnd, 12).max(11),
+                0,
+                0,
+                0,
+                FW_SEMIBOLD.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLEARTYPE_QUALITY.0 as u32,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                w!("Segoe UI"),
+            );
             if !hfont.is_invalid() {
                 let _ = SendMessageW(hwnd, WM_SETFONT, WPARAM(hfont.0 as usize), LPARAM(1));
+            } else {
+                let stock = GetStockObject(DEFAULT_GUI_FONT);
+                if !stock.is_invalid() {
+                    let _ = SendMessageW(hwnd, WM_SETFONT, WPARAM(stock.0 as usize), LPARAM(1));
+                }
             }
 
-            // Espaçamento escalonado por DPI para manter proporção do botão '×' em monitores 4K
-            let pad_x = calcular_altura_por_dpi(hwnd, 30) as isize;
-            let pad_y = calcular_altura_por_dpi(hwnd, 12) as isize;
+            // Largura mínima compacta para permitir botão '+' estreito
+            const TCM_SETMINTABWIDTH: u32 = 0x1331;
+            let min_w = calcular_altura_por_dpi(hwnd, 32) as isize;
+            let _ = SendMessageW(hwnd, TCM_SETMINTABWIDTH, WPARAM(0), LPARAM(min_w));
+
+            // Espaçamento escalonado por DPI para exibir título completo + badge + botão '×' sem truncar
+            let pad_x = calcular_altura_por_dpi(hwnd, 32) as isize;
+            let pad_y = calcular_altura_por_dpi(hwnd, 4) as isize;
             let _ = SendMessageW(
                 hwnd,
                 TCM_SETPADDING,
@@ -201,14 +225,18 @@ impl TabControl {
                 return Err(error);
             }
 
-            // Posicionar no topo da Z-Order, forçar visibilidade e repintura
-            let _ = SetWindowPos(hwnd, HWND_TOP, x, y, largura, altura, SWP_SHOWWINDOW);
-            let _ = BringWindowToTop(hwnd);
+            // Posicionar no topo da Z-Order e agendar repintura (SEM UpdateWindow aqui para não
+            // disparar WM_PAINT síncrono enquanto GLOBAL_TAB_MANAGER ainda está travado)
+            let _ = SetWindowPos(hwnd, HWND_TOP, x, y, largura, altura, SWP_SHOWWINDOW | SWP_NOACTIVATE);
             let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = UpdateWindow(hwnd);
-            let _ = InvalidateRect(hwnd, None, true);
+            let _ = InvalidateRect(hwnd, None, false);
 
-            Ok(Self { hwnd, font: None })
+            let font_inicial = if !hfont.is_invalid() {
+                Some(hfont)
+            } else {
+                None
+            };
+            Ok(Self { hwnd, font: font_inicial })
         }
     }
 
@@ -291,18 +319,25 @@ impl TabControl {
     /// Atualiza as dimensões e o posicionamento da barra de abas.
     pub fn resize(&self, x: i32, y: i32, largura: i32, altura: i32) -> Result<()> {
         unsafe {
-            MoveWindow(self.hwnd, x, y, largura, altura, true)?;
-            SetWindowPos(self.hwnd, HWND_TOP, x, y, largura, altura, SWP_SHOWWINDOW)?;
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            let _ = InvalidateRect(self.hwnd, None, true);
+            MoveWindow(self.hwnd, x, y, largura, altura, false)?;
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOP,
+                x,
+                y,
+                largura,
+                altura,
+                SWP_SHOWWINDOW | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            )?;
+            let _ = InvalidateRect(self.hwnd, None, false);
             Ok(())
         }
     }
 
-    /// Força a repintura da barra de abas quando necessário.
+    /// Força a repintura da barra de abas sem apagar o fundo de branco (double-buffered).
     pub fn repaint(&self) {
         unsafe {
-            let _ = InvalidateRect(self.hwnd, None, true);
+            let _ = InvalidateRect(self.hwnd, None, false);
         }
     }
 
@@ -424,12 +459,25 @@ fn procedimento_tab_control_subclass_interno(
     const WM_DESTROY: u32 = 0x0002;
     const WM_NCDESTROY: u32 = 0x0082;
     const WM_PAINT: u32 = 0x000F;
+    const WM_ERASEBKGND: u32 = 0x0014;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_MBUTTONUP: u32 = 0x0208;
     const WM_RBUTTONUP: u32 = 0x0205;
     const WM_MOUSEWHEEL: u32 = 0x020A;
     const WM_CONTEXTMENU: u32 = 0x007B;
+
+    #[derive(Default)]
+    struct DragTabState {
+        hwnd: isize,
+        idx: i32,
+        start_x: i32,
+        moved: bool,
+    }
+    thread_local! {
+        static DRAG_STATE: std::cell::RefCell<DragTabState> =
+            std::cell::RefCell::new(DragTabState::default());
+    }
 
     match msg {
         // WM_PAINT: desenho customizado AQUI, no próprio controle.
@@ -449,26 +497,70 @@ fn procedimento_tab_control_subclass_interno(
         //
         // IMPORTANTE 3: NÃO chamamos InvalidateRect aqui — isso criava um loop de
         // pintura e fazia as abas piscarem.
+        // Evita que o Windows pinte o fundo de branco antes do WM_PAINT (elimina flicker branco)
+        WM_ERASEBKGND => {
+            return LRESULT(1);
+        }
         WM_PAINT => {
-            let hdc = unsafe { GetDC(hwnd) };
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let mut pintou = false;
             if !hdc.is_invalid() {
                 let mut rc = RECT::default();
                 unsafe {
                     let _ = GetClientRect(hwnd, &mut rc);
                 }
-                crate::tab_manager::despachar_tab_paint(hwnd, hdc, rc);
-                unsafe { let _ = ReleaseDC(hwnd, hdc); }
+                pintou = crate::tab_manager::despachar_tab_paint(hwnd, hdc, rc);
             }
-            // Valida a região de atualização para encerrar o ciclo de pintura
-            // (não há pintura nativa — o desenho é 100% nosso).
             unsafe {
-                let _ = ValidateRect(hwnd, None);
+                let _ = EndPaint(hwnd, &ps);
+            }
+            if !pintou {
+                // Lock ocupado no instante do paint: agenda repintura assíncrona imediata
+                unsafe {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
             }
             return LRESULT(0);
+        }
+        0x0201 /* WM_LBUTTONDOWN */ => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut hit_info = TCHITTESTINFO {
+                pt: POINT { x, y },
+                flags: 0,
+            };
+            let idx = unsafe {
+                SendMessageW(
+                    hwnd,
+                    TCM_HITTEST,
+                    WPARAM(0),
+                    LPARAM(&mut hit_info as *mut _ as isize),
+                )
+                .0 as i32
+            };
+            DRAG_STATE.with(|st| {
+                let mut d = st.borrow_mut();
+                d.hwnd = hwnd.0 as isize;
+                d.idx = idx;
+                d.start_x = x;
+                d.moved = false;
+            });
         }
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let was_dragged = DRAG_STATE.with(|st| {
+                let mut d = st.borrow_mut();
+                let dragged = d.hwnd == hwnd.0 as isize && d.moved;
+                d.hwnd = 0;
+                d.idx = -1;
+                d.moved = false;
+                dragged
+            });
+            if was_dragged {
+                return LRESULT(0);
+            }
             if crate::tab_manager::despachar_tab_lbutton_up(hwnd, x, y) {
                 return LRESULT(0);
             }
@@ -507,6 +599,44 @@ fn procedimento_tab_control_subclass_interno(
             return LRESULT(0);
         }
         0x0200 /* WM_MOUSEMOVE */ => unsafe {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+
+            // Arrastar e largar (Drag-and-Drop) para reorganizar abas
+            if (wparam.0 & 0x0001) != 0 {
+                let drag_info = DRAG_STATE.with(|st| {
+                    let d = st.borrow();
+                    if d.hwnd == hwnd.0 as isize && d.idx >= 0 && (d.moved || (x - d.start_x).abs() >= 10) {
+                        Some(d.idx)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(de_idx) = drag_info {
+                    let mut hit_info = TCHITTESTINFO {
+                        pt: POINT { x, y },
+                        flags: 0,
+                    };
+                    let para_idx = SendMessageW(
+                        hwnd,
+                        TCM_HITTEST,
+                        WPARAM(0),
+                        LPARAM(&mut hit_info as *mut _ as isize),
+                    )
+                    .0 as i32;
+                    if para_idx >= 0
+                        && para_idx != de_idx
+                        && crate::tab_manager::despachar_tab_reordenar(hwnd, de_idx, para_idx)
+                    {
+                        DRAG_STATE.with(|st| {
+                            let mut d = st.borrow_mut();
+                            d.idx = para_idx;
+                            d.moved = true;
+                        });
+                    }
+                }
+            }
+
             // Otimização: invalida apenas se a posição do mouse mudou significativamente (pelo menos 3px),
             // evitando re-renderização em cascata a cada micropasso do cursor.
             static ULTIMO_POS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

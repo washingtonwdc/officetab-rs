@@ -1,214 +1,190 @@
 # OfficeTab-rs 📑✨
 
-> **A modern, ultra-fast, native Tabbed Document Interface (TDI) COM Add-in for Microsoft Office, built with Rust and Vibe Coding.**
+> **Suplemento COM nativo em Rust para adicionar uma interface de documentos com abas (TDI), ultrarrápida e sem flicker, a toda a suíte Microsoft Office.**
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Built with Rust](https://img.shields.io/badge/Built_with-Rust-orange.svg)](https://www.rust-lang.org/)
-[![Vibe Coding](https://img.shields.io/badge/Methodology-Vibe_Coding-magenta.svg)](#-vibe-coding-story)
-[![Platform](https://img.shields.io/badge/Platform-Windows_10%20%7C%2011-lightgrey.svg)](https://www.microsoft.com/windows)
-[![Office Support](https://img.shields.io/badge/Office-2016%20%7C%202019%20%7C%202021%20%7C%20365-green.svg)](https://www.office.com/)
-
-[**Português**](#-sobre-o-projeto-português) | [**English**](#-about-the-project-english) | [**Español**](#-acerca-del-proyecto-español) | [**Français**](#-à-propos-du-projet-français) | [**中文**](#-关于本项目-中文)
+[![Licença](https://img.shields.io/badge/Licen%C3%A7a-Apache_2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Feito_com-Rust_2024-orange.svg)](https://www.rust-lang.org/)
+[![Plataforma](https://img.shields.io/badge/Plataforma-Windows_10_%7C_11_(x64)-lightgrey.svg)](https://www.microsoft.com/windows)
+[![Microsoft Office](https://img.shields.io/badge/Office-2016_%7C_2019_%7C_2021_%7C_365-green.svg)](https://www.office.com/)
+[![Versão](https://img.shields.io/badge/Vers%C3%A3o-0.2.5-brightgreen.svg)](Cargo.toml)
 
 ---
 
-## 🎨 Vibe Coding Story
+## Sumário
 
-This project is an open-source, ground-up reinvention of document tab management for Microsoft Office, entirely built through **Vibe Coding** with AI assistance. It brings modern Windows Fluent Design, sub-millisecond tab switching, Single Window Mode, and memory safety (zero crashes, zero C++ pointer bugs) to your favorite productivity suite.
-
-We are opening the code to the global developer and open-source community to make it the most reliable, elegant, and beloved tabbed add-in for Office worldwide!
-
----
-
-## 🇧🇷 Sobre o Projeto (Português)
-
-**OfficeTab-rs** é um suplemento COM nativo de código aberto desenvolvido em **Rust** que adiciona uma barra de abas moderna, elegante e de altíssimo desempenho ao **Microsoft Office (Word, Excel, PowerPoint, Access, Project, Visio e Publisher)**.
-
-### ✨ Principais Recursos
-- **Aparência Fluent & Moderna:** Abas com cantos arredondados, realce suave, gradientes dinâmicos e botão de fechar (`×`) com animação e hit-testing em tempo real.
-- **Modo Janela Única (Single Window Mode):** Mantém apenas uma janela ativa visível na barra de tarefas por aplicativo, organizando todos os seus documentos abertos em abas.
-- **Módulo Excel Otimizado:** Posicionamento dinâmico que respeita a Barra de Fórmulas (`fx`), o Name Box e atalhos essenciais como `Ctrl+T` (Criar Tabela).
-- **Detecção Inteligente do Backstage:** Oculta a barra de abas automaticamente quando você acessa o menu *Arquivo / Abrir / Novo*.
-- **Atalhos e Produtividade:**
-  - `Ctrl + Tab` e `Ctrl + Shift + Tab` para alternar documentos.
-  - `Ctrl + W` para fechar a aba ativa.
-  - Clique duplo na barra ou clique no botão `+` para novo documento.
-  - Clique com o botão do meio (Scroll) para fechar abas.
-  - Menu de contexto moderno com botão direito (Copiar Caminho, Abrir Pasta, Fechar Outras).
-- **100% Rust Seguro:** Construído com `windows-rs`, sem dependências pesadas de runtime, consumindo pouquíssima memória.
-
-### 🤝 Como Contribuir
-Este projeto foi concebido e acelerado com **Vibe Coding**! Precisamos da ajuda da comunidade global para:
-- Testar e refinar o comportamento em diferentes versões do Office (2016, 2019, 2021, Microsoft 365, LTSC).
-- Melhorar os módulos de **PowerPoint**, **Access**, **Project**, **Visio** e **Publisher**.
-- Adicionar novos temas (Dark Mode total, Mica / Acrylic).
-- Traduzir a interface e a documentação.
-- Reportar bugs de abas em Excel SDI e melhorar a detecção de modo apresentação.
-
-## 🐛 Status Atual v0.2.2
-- ✅ Abas independentes por documento
-- ✅ Fundo da barra igual ao menu Ribbon (sem rosa)
-- ✅ Oculta abas em modo apresentação FullpageUIHost/Screen
-- ✅ Criar nova aba com `+` sem abrir janela dupla
-- ⚠️ Ajuda da comunidade: melhorar suporte a Office 2013 e testes em múltiplos idiomas
+- [Visão Geral](#-visão-geral)
+- [Principais Recursos](#-principais-recursos)
+- [Suíte Microsoft Office Suportada](#-suíte-microsoft-office-suportada)
+- [Atalhos e Interações](#-atalhos-e-interações)
+- [Instalação](#-instalação)
+- [Compilação e Desenvolvimento](#-compilação-e-desenvolvimento)
+- [Diagnóstico e Depuração](#-diagnóstico-e-depuração)
+- [Arquitetura do Projeto](#-arquitetura-do-projeto)
+- [Documentação Adicional](#-documentação-adicional)
+- [Licença](#-licença)
 
 ---
 
-## 🇬🇧 About the Project (English)
+## 📌 Visão Geral
 
-**OfficeTab-rs** is an open-source native COM Add-in written in **Rust** that brings high-performance, modern tabs to **Microsoft Office (Word, Excel, PowerPoint, Access, Project, Visio, and Publisher)**.
-
-### ✨ Key Features
-- **Modern Fluent Aesthetics:** Sleek rounded tabs, soft accent pill badges on hover, and smooth interactive close (`×`) buttons.
-- **Single Window Mode:** Consolidates multiple open documents into a single taskbar button with tabs.
-- **Dedicated Excel Engine:** Perfectly anchored below the Formula Bar (`fx`) and Name Box without covering formulas, while preserving native shortcuts like `Ctrl+T` (Create Table).
-- **Backstage Awareness:** Automatically hides the tab bar when opening the backstage *File / Home* view.
-- **Productivity & Shortcuts:**
-  - `Ctrl + Tab` / `Ctrl + Shift + Tab` to cycle through tabs.
-  - `Ctrl + W` to close tabs.
-  - Double-click or click `+` to open new documents.
-  - Middle-click to close tabs.
-  - Full-featured Right-Click Context Menu.
-- **100% Memory-Safe Rust:** Zero C++ segfaults, zero memory leaks, lightning-fast native Win32 performance.
-
-### 🤝 Community Help Needed!
-Built with **Vibe Coding**, we welcome contributions from all developers!
-- Testing across multiple Office versions and Windows builds.
-- Refinements for PowerPoint, Visio, Access, and Project.
-- New themes, dark mode enhancements, and UI polish.
+O **OfficeTab-rs** é um suplemento COM (*in-process DLL*) escrito 100% em **Rust** sobre as APIs nativas Win32 (`windows-rs`), projetado para transformar a navegação entre documentos no Microsoft Office em uma experiência fluida ao estilo navegador — com alto desempenho, renderização GDI com *double-buffering* (zero *flicker*), segurança de memória e integração nativa via COM (`IDispatch`).
 
 ---
 
-## 🇪🇸 Acerca del Proyecto (Español)
+## ✨ Principais Recursos
 
-**OfficeTab-rs** es un complemento COM nativo y de código abierto desarrollado en **Rust** que agrega pestañas modernas y de alto rendimiento a **Microsoft Office (Word, Excel, PowerPoint, Access, Project, Visio y Publisher)**.
+### 🗂️ Manipulação de Múltiplos Ficheiros numa Só Janela
+- **Modo Janela Única (Single Window Mode):** mantém uma única janela visível na tela e na barra de tarefas enquanto alterna entre documentos abertos no Word, Excel, PowerPoint e demais aplicativos da suíte.
+- **Ordem Global Fixa (`ordem_global`):** todas as janelas compartilham exatamente a mesma ordem estável de abas — ao clicar em uma aba, ela permanece na mesma posição e recebe o destaque visual de aba ativa.
 
-### ✨ Características Principales
-- **Diseño Moderno Fluent:** Pestañas redondeadas con resaltado sutil y botón de cierre (`×`) interactivo.
-- **Modo de Ventana Única:** Unifica todos los documentos en un solo botón en la barra de tareas de Windows.
-- **Motor Excel Optimizado:** Posicionado exactamente debajo de la Barra de Fórmulas (`fx`), respetando atajos nativos como `Ctrl+T`.
-- **Detección de Backstage:** Oculta las pestañas cuando estás en la pantalla de *Archivo / Nuevo*.
-- **Atajos Intuitivos:** `Ctrl+Tab`, `Ctrl+W`, clic central para cerrar y menú contextual completo.
+### 🌐 Fluxo de Trabalho ao Estilo Navegador
+- **Alternância em 1 Clique:** troca imediata com pintura forçada fora do lock global (zero atraso e zero tela branca).
+- **Fechamento Seguro Nativo via COM:** ao fechar uma aba pelo botão `×`, clique do meio ou `Ctrl+W`, o add-in invoca `Workbooks(i).Close()`, `Documents(i).Close()` ou `Presentations(i).Close()` diretamente via COM, fechando exclusivamente o arquivo escolhido sem encerrar o aplicativo inteiro.
+- **Criação Rápida:** clique no botão `+` ou dê duplo clique na área livre da barra para abrir um novo documento via COM.
 
----
+### 📑 Agrupamento Flexível com Arrastar e Largar
+- **Drag-and-Drop na Barra de Abas:** arraste qualquer aba horizontalmente para reordenar e organizar seus arquivos por projeto ou prioridade em tempo real.
 
-## 🇫🇷 À propos du projet (Français)
+### 🏷️ Etiquetas Coloridas Inteligentes
+- **Cor Individual por Aba:** clique com o botão direito sobre qualquer aba para atribuir uma etiqueta colorida (`Verde`, `Azul`, `Roxa`, `Vermelha` ou `Limpar Etiqueta Colorida`), facilitando a identificação visual instantânea entre dezenas de arquivos.
+- **Persistência de Tema e Destaque:** suporta temas claros/escuros, cores personalizadas e gravação de `CustomAccentColor` no Registro do Windows (`HKCU`) ou em arquivo JSON portátil.
 
-**OfficeTab-rs** est un complément COM natif open-source écrit en **Rust** qui apporte des onglets modernes, élégants et ultra-rapides à **Microsoft Office (Word, Excel, PowerPoint, Access, Project, Visio et Publisher)**.
-
-### ✨ Caractéristiques
-- **Design Moderne Fluent:** Onglets soignés avec boutons de fermeture interactifs et intégration fluide.
-- **Mode Fenêtre Unique:** Regroupe tous vos documents ouverts sous une seule icône de barre des tâches.
-- **Intégration Excel Parfaite:** Positionné sous la barre de formule (`fx`) sans chevauchement.
-- **Fiabilité Rust:** Zéro fuite de mémoire, sécurité maximale et performances natives Win32.
-
----
-
-## 🇨🇳 关于本项目 (中文)
-
-**OfficeTab-rs** 是一个使用 **Rust** 编写的开源 Microsoft Office 原生 COM 标签页插件，为 **Word、Excel、PowerPoint、Access、Project、Visio 和 Publisher** 提供极致流畅的现代化多标签页浏览体验。
-
-### ✨ 主要特点
-- **现代 Fluent 设计风格：** 优雅的圆角标签、悬停微光动效与实时交互的关闭按钮。
-- **单窗口模式（Single Window Mode）：** 任务栏仅保留一个主窗口图标，所有文档统一在标签页中管理。
-- **针对 Excel 深度优化：** 动态贴合在编辑公式栏（`fx`）与名称框下方，绝不遮挡公式，并完整保留 `Ctrl+T` 原生创建表格快捷键。
-- **100% Rust 内存安全：** 原生 Win32 API 交互，无任何 C++ 内存泄漏风险，秒速响应。
-- **Vibe Coding 理念：** 本项目完全通过 AI 协同的 Vibe Coding 理念打造，诚邀全球开发者共同完善！
+### 🎨 Layout Adaptativo e Zero-Flicker
+- **Identidade Visual por Aplicativo:** badge nativo à esquerda de cada aba (`W`, `X`, `P`, `A`, `J`, `V`, `B`), formato de aba dedicado por produto, aba ativa destacada em tom mais escuro com texto em negrito (`Segoe UI Semibold`) e largura adequada para exibir nomes completos de arquivos.
+- **Double-Buffering GDI:** renderização offscreen em memória (`CreateCompatibleDC` + `BitBlt`) com bloqueio de `WM_ERASEBKGND`, eliminando cintilação branca na inicialização, no redimensionamento e na alternância.
+- **Detecção Inteligente de Tela Inicial e Backstage:** oculta automaticamente a barra na tela de abertura (*Boa noite / Novo* do Excel sem `EXCEL7`, Start Screen do Word sem `_WwG`), no menu *Arquivo* (Backstage) e no modo apresentação do PowerPoint.
 
 ---
 
-## 🚀 Como Instalar / Installation Options
+## 🧩 Suíte Microsoft Office Suportada
 
-Você pode instalar o **OfficeTab-rs** de várias maneiras, desde um instalador visual executável até compilação direta do código fonte:
+O registro COM ativa automaticamente o suplemento (`OfficeTabRs.Connect`, `LoadBehavior = 3`) para os **7 aplicativos** da suíte:
 
-### 📦 Opção 1: Instalador Gráfico Windows (Recomendado para Usuários)
-Baixe e execute o instalador oficial gerado com Inno Setup:
-- **Download Direto:** [**`installers/OfficeTab-rs-Setup-latest.exe`**](./installers/OfficeTab-rs-Setup-latest.exe) (2.85 MB)
-- Suporte a Português do Brasil e Inglês
-- Instala a DLL COM x64 e o Painel de Configurações (`officetab-config.exe`)
-- Registra automaticamente o suplemento nos 7 aplicativos do Microsoft Office (Word, Excel, PowerPoint, Access, Project, Visio e Publisher)
-- Cria atalhos no Menu Iniciar e opção de desinstalação no Painel de Controle / Configurações do Windows.
+| Aplicativo | Classe Principal | Badge | Estilo Visual da Aba |
+| :--- | :--- | :---: | :--- |
+| **Microsoft Word** | `OpusApp` | `W` (Azul) | Cantos arredondados suaves |
+| **Microsoft Excel** | `XLMAIN` | `X` (Verde) | Trapezoidal (estilo navegador) |
+| **Microsoft PowerPoint** | `PPTFrameClass` | `P` (Laranja) | Angular chanfrado |
+| **Microsoft Access** | `OMain` | `A` (Vinho) | Cantos arredondados suaves |
+| **Microsoft Project** | `JWinProj` / `WINPROJ` | `J` (Verde) | Cantos arredondados suaves |
+| **Microsoft Visio** | `VISIOA` | `V` (Azul) | Cantos arredondados suaves |
+| **Microsoft Publisher** | `MSPUB` | `B` (Verde-água) | Cantos arredondados suaves |
 
-### ⚡ Opção 2: Instalador em 1-Clique (`Instalar.bat`)
-Basta dar duplo clique no arquivo:
-```cmd
-Instalar.bat
-```
-Ele executa a ativação e registro em segundo plano sem necessidade de abrir terminais. Para remover: `Desinstalar.bat`.
+---
 
-### 🧰 Opção 3: Pacote Portátil (`Portable.zip`)
-Ideal para quem não deseja executar instaladores ou para ambientes corporativos:
-- **Download Direto:** [**`installers/OfficeTab-rs-Portable-latest.zip`**](./installers/OfficeTab-rs-Portable-latest.zip) (1.66 MB)
-- Descompacte em qualquer pasta e execute `Instalar.bat` ou `Instalar-OfficeTab.ps1`.
+## ⌨️ Atalhos e Interações
 
-### 💻 Opção 4: Script PowerShell Automatizado
-Execute diretamente no terminal:
+| Ação | Atalho / Gesto |
+| :--- | :--- |
+| Alternar para próxima aba | `Ctrl + Tab` ou rolagem do mouse sobre a barra |
+| Alternar para aba anterior | `Ctrl + Shift + Tab` ou rolagem do mouse |
+| Criar novo documento | Botão `+`, duplo clique na barra ou `Ctrl + T` |
+| Fechar apenas a aba atual | Botão `×`, botão do meio do mouse, `Ctrl + W` ou `Ctrl + F4` |
+| Reordenar abas | Arrastar e largar (`Drag-and-Drop`) horizontalmente |
+| Etiquetas coloridas e ações extras | Clique com o botão direito sobre a aba (Fechar Outras, Fechar à Direita, Copiar Caminho, Abrir Pasta, Cor da Aba) |
+
+---
+
+## 🚀 Instalação
+
+### Opção 1: Instalador Gráfico Windows (Recomendado)
+Execute o instalador Inno Setup disponível em [`installers/OfficeTab-rs-Setup-latest.exe`](installers/OfficeTab-rs-Setup-latest.exe):
+- Instala a DLL COM x64 (`officetab_rs.dll`) e o configurador (`officetab-config.exe`).
+- Registra o suplemento automaticamente nos 7 aplicativos do Office.
+
+### Opção 2: Script em 1 Clique (`Instalar.bat` / PowerShell)
 ```powershell
+# Instalar e registrar o suplemento
 .\Instalar-OfficeTab.ps1
-```
-Para diagnosticar o estado do add-in e verificar integridade:
-```powershell
+
+# Verificar integridade e registro COM
 .\Testar-OfficeTab.ps1
-```
-Para desinstalar:
-```powershell
+
+# Desinstalar completamente
 .\Desinstalar-OfficeTab.ps1
 ```
+Também é possível dar duplo clique em [`Instalar.bat`](Instalar.bat), [`Configurar.bat`](Configurar.bat), [`Testar.bat`](Testar.bat) ou [`Desinstalar.bat`](Desinstalar.bat).
 
-### 🛠️ Opção 5: Compilação a partir do Código Fonte (Desenvolvedores)
-#### Pré-requisitos
+> Consulte o guia detalhado em [`GUIA_INSTALADORES.md`](GUIA_INSTALADORES.md).
+
+---
+
+## 🛠️ Compilação e Desenvolvimento
+
+### Pré-requisitos
 - Windows 10 ou 11 (x64)
-- Microsoft Office (2016, 2019, 2021, ou Microsoft 365)
-- [Rust toolchain com MSVC](https://rustup.rs/)
+- Microsoft Office 2016, 2019, 2021 ou Microsoft 365 (x64)
+- [Rust Toolchain](https://rustup.rs/) (edição 2024)
 
+### Comandos de Verificação e Build
 ```powershell
-# Clonar repositório
+# Clonar o repositório
 git clone https://github.com/washingtonwdc/officetab-rs.git
 cd officetab-rs
 
-# Executar suíte de testes (51 testes unitários)
-cargo test --lib
-cargo clippy -- -D warnings
+# Validação estrita de qualidade (0 warnings)
+cargo clippy --all-targets -- -D warnings
 
-# Compilar binários de produção
+# Executar toda a suíte de testes (52 testes unitários)
+cargo test --all-targets
+
+# Gerar binários otimizados de produção (target\release\officetab_rs.dll e officetab-config.exe)
 cargo build --release
-
-# Instalar e registrar
-.\Instalar.bat
 ```
 
 ---
 
-## 🛠️ Architecture & Technology
+## 🔍 Diagnóstico e Depuração
 
+Para garantir máxima fluidez na thread de UI do Office, a gravação de logs em disco fica **desativada por padrão**.
+
+Caso precise investigar algum comportamento em ambiente específico, defina a variável de ambiente `OFFICETAB_DEBUG=1` antes de abrir o aplicativo Office:
+
+```powershell
+$env:OFFICETAB_DEBUG = "1"
 ```
+
+Com a variável ativa, o suplemento grava eventos de diagnóstico em `officetab.log` no mesmo diretório da DLL (`officetab_rs.dll`).
+
+---
+
+## 🏗️ Arquitetura do Projeto
+
+```text
 officetab-rs/
 ├── src/
-│   ├── lib.rs                 # COM inproc server exports (DllGetClassObject, DllRegisterServer)
-│   ├── com_addin_simple.rs    # Pure COM IDTExtensibility2 and IClassFactory implementation
-│   ├── tab_manager.rs         # Win32 lifecycle, window hierarchy, Single Window Mode, Excel fx detection
-│   ├── tab_control.rs         # Native SysTabControl32 subclassing, Fluent custom draw, tooltips
-│   ├── theme.rs               # Color palettes, Fluent presets, DPI-aware typography
-│   ├── persistence.rs         # Registry & JSON configuration management
-│   ├── subclass.rs            # Win32 ComCtl32 SetWindowSubclass management
-│   ├── utils.rs               # DPI utilities, file path resolver, clipboard integration
-│   └── config_main.rs         # Binary officetab-config CLI
-├── Instalar-OfficeTab.ps1     # Automated installation script
-├── Desinstalar-OfficeTab.ps1   # Clean uninstallation script
-├── Testar-OfficeTab.ps1       # Automated diagnostics & health check
-└── Cargo.toml                 # Dependencies & Rust 2024 edition config
+│   ├── lib.rs                 # Exportações COM (DllGetClassObject, DllCanUnloadNow, DllRegisterServer)
+│   ├── com_addin_simple.rs    # ABI binário IDTExtensibility2/IClassFactory e automação COM (Add / Close)
+│   ├── tab_manager.rs         # Ciclo de vida Win32, Modo Janela Única, ordem global, etiquetas, double-buffering
+│   ├── tab_control.rs         # Subclassing de SysTabControl32, drag-and-drop, WM_ERASEBKGND e DPI
+│   ├── subclass.rs            # Subclassing de janelas Office e despacho diferido de mensagens WM_APP
+│   ├── theme.rs               # Paletas, presets e utilitários GDI
+│   ├── persistence.rs         # Persistência no Registro (HKCU) e modo portátil JSON
+│   ├── utils.rs               # Utilitários de DPI, caminhos de documentos e área de transferência
+│   ├── implementation.rs      # Orquestração de inicialização e encerramento do add-in
+│   ├── license.rs             # Módulo experimental de persistência de licença
+│   └── config_main.rs         # Aplicativo utilitário officetab-config
+├── docs/
+│   ├── API.md                 # Referência da API pública em Rust
+│   └── DEVELOPER_GUIDE.md     # Guia técnico de arquitetura e manutenção
+├── Instalar-OfficeTab.ps1     # Script automatizado de instalação e registro COM
+├── Desinstalar-OfficeTab.ps1  # Script de remoção limpa
+├── Testar-OfficeTab.ps1       # Script de diagnóstico e checagem de integridade
+└── Cargo.toml                 # Manifesto do pacote e features Win32
 ```
 
 ---
 
-## 📜 License & Open Source
+## 📚 Documentação Adicional
 
-This project is open-source under the **[Apache License 2.0](LICENSE)**.
-It is an entirely independent, clean-room implementation with no proprietary code from commercial tabbed software.
+- [**Referência da API (`docs/API.md`)**](docs/API.md)
+- [**Guia do Desenvolvedor (`docs/DEVELOPER_GUIDE.md`)**](docs/DEVELOPER_GUIDE.md)
+- [**Guia de Instaladores (`GUIA_INSTALADORES.md`)**](GUIA_INSTALADORES.md)
+- [**Como Contribuir (`CONTRIBUTING.md`)**](CONTRIBUTING.md)
 
 ---
 
-## 🌟 Join the Community!
+## 📜 Licença
 
-Help us make Office tab management open, beautiful, and blazingly fast.
-Give this repository a ⭐, open an Issue, or send a Pull Request!
+Distribuído sob a licença **[Apache License 2.0](LICENSE)**.  
+Implementação independente em código aberto, sem qualquer código proprietário de terceiros.

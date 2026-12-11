@@ -21,16 +21,18 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateSolidBrush,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FillRect, HDC,
-    HGDIOBJ, OUT_DEFAULT_PRECIS, ScreenToClient, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT, InvalidateRect, UpdateWindow,
+    BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateCompatibleBitmap,
+    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, FillRect, HDC, HGDIOBJ,
+    InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon, RoundRect, SRCCOPY, ScreenToClient,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -79,17 +81,28 @@ pub const WM_OFFICETAB_NOVO_DOC: u32 = windows::Win32::UI::WindowsAndMessaging::
 /// wParam = HWND bruto da janela de origem (que será ocultada).
 pub const WM_OFFICETAB_ALTERNAR: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x04;
 
+/// Mensagem customizada: fechamento DIFERIDO de documento/aba FORA do lock global.
+/// No Excel, usa COM `Workbooks(i).Close()` para nunca encerrar o processo inteiro.
+pub const WM_OFFICETAB_FECHAR_DOC: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x05;
+
 // ---------------------------------------------------------------------------
 // Constantes e utilitários de log
 // ---------------------------------------------------------------------------
 
 pub fn log_debug(msg: &str) {
-    use std::io::Write;
-    let caminho_log = crate::utils::get_current_module_path()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("officetab.log")))
-        .unwrap_or_else(|| std::env::temp_dir().join("officetab.log"));
+    static DEBUG_ATIVO: OnceLock<bool> = OnceLock::new();
+    if !*DEBUG_ATIVO.get_or_init(|| std::env::var_os("OFFICETAB_DEBUG").is_some()) {
+        return;
+    }
+    static CAMINHO_LOG: OnceLock<PathBuf> = OnceLock::new();
+    let caminho_log = CAMINHO_LOG.get_or_init(|| {
+        crate::utils::get_current_module_path()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("officetab.log")))
+            .unwrap_or_else(|| std::env::temp_dir().join("officetab.log"))
+    });
 
+    use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -101,7 +114,7 @@ pub fn log_debug(msg: &str) {
 
 pub const OFFICETAB_CONTROL_ID: u32 = 5001;
 pub const OFFICETAB_TIMER_ID: usize = 0x544142; // 'TAB'
-pub const ALTURA_BARRA_ABAS: i32 = 44;
+pub const ALTURA_BARRA_ABAS: i32 = 30;
 
 // ---------------------------------------------------------------------------
 // Estruturas de dados
@@ -354,29 +367,46 @@ pub fn calcular_altura_status_bar(hwnd_top: HWND, altura_cliente: i32) -> i32 {
     }
 }
 
-/// Contexto para o callback de enumeração de _WwG.
-struct EnumWwgCtx<'a> {
+/// Contexto para o callback de enumeração de janela filha visível por classe.
+struct EnumClasseVisivelCtx<'a> {
+    classe_alvo: &'a str,
     encontrado: &'a mut bool,
 }
 
-/// Callback para EnumChildWindows: procura qualquer _WwG visível.
-unsafe extern "system" fn enum_wwg_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let ctx = lparam.0 as *mut EnumWwgCtx;
+/// Callback para EnumChildWindows: procura qualquer janela filha visível da classe especificada.
+unsafe extern "system" fn enum_classe_visivel_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = lparam.0 as *mut EnumClasseVisivelCtx;
     if ctx.is_null() {
         return BOOL(1); // continua enumeração
     }
     let mut buf = [0u16; 64];
-    let cn = GetClassNameW(hwnd, &mut buf);
+    let cn = unsafe { GetClassNameW(hwnd, &mut buf) };
     if cn > 0 {
         let cls = String::from_utf16_lossy(&buf[..cn as usize]);
-        if cls.eq_ignore_ascii_case("_WwG") {
-            if IsWindowVisible(hwnd).as_bool() {
-                *(*ctx).encontrado = true;
-                return BOOL(0); // para enumeração — achou um visível
+        let alvo = unsafe { (*ctx).classe_alvo };
+        if cls.eq_ignore_ascii_case(alvo) {
+            unsafe {
+                if IsWindowVisible(hwnd).as_bool() {
+                    *(*ctx).encontrado = true;
+                    return BOOL(0); // para enumeração — achou um visível
+                }
             }
         }
     }
     BOOL(1) // continua enumeração
+}
+
+fn tem_classe_filha_visivel(hwnd_pai: HWND, classe_alvo: &str) -> bool {
+    let mut encontrado = false;
+    let cb = Some(enum_classe_visivel_callback as unsafe extern "system" fn(HWND, LPARAM) -> BOOL);
+    let mut ctx = EnumClasseVisivelCtx {
+        classe_alvo,
+        encontrado: &mut encontrado,
+    };
+    unsafe {
+        let _ = EnumChildWindows(hwnd_pai, cb, LPARAM(&mut ctx as *mut _ as isize));
+    }
+    encontrado
 }
 
 /// Procura recursivamente janelas FullpageUIHost ou Screen em toda a hierarquia.
@@ -394,10 +424,13 @@ pub fn encontrar_fullpage_ou_screen(hwnd_root: HWND) -> Option<HWND> {
                 let cn = GetClassNameW(child, &mut buf);
                 if cn > 0 {
                     let cls = String::from_utf16_lossy(&buf[..cn as usize]);
-                    if cls.eq_ignore_ascii_case("FullpageUIHost") || cls.eq_ignore_ascii_case("screen 1") || cls.eq_ignore_ascii_case("screen2") || cls.eq_ignore_ascii_case("paneClassDC") {
-                        if IsWindowVisible(child).as_bool() {
-                            return Some(child);
-                        }
+                    if (cls.eq_ignore_ascii_case("FullpageUIHost")
+                        || cls.eq_ignore_ascii_case("screen 1")
+                        || cls.eq_ignore_ascii_case("screen2")
+                        || cls.eq_ignore_ascii_case("paneClassDC"))
+                        && IsWindowVisible(child).as_bool()
+                    {
+                        return Some(child);
                     }
                 }
                 stack.push(child);
@@ -534,19 +567,17 @@ unsafe extern "system" fn callback_formula_bar(child: HWND, lparam: LPARAM) -> B
         let n = GetClassNameW(child, &mut nome_buf);
         if n > 0 {
             let nome = String::from_utf16_lossy(&nome_buf[..n as usize]);
-            if nome == "EXCEL;" || nome == "EXCEL<" {
-                if IsWindowVisible(child).as_bool() {
-                    let mut rc = RECT::default();
-                    if GetWindowRect(child, &mut rc).is_ok() {
-                        let mut pt = POINT {
-                            x: rc.left,
-                            y: rc.top,
-                        };
-                        if ScreenToClient(ctx.hwnd_top, &mut pt).as_bool() {
-                            let bottom = pt.y + (rc.bottom - rc.top);
-                            if bottom > ctx.bottom_cliente {
-                                ctx.bottom_cliente = bottom;
-                            }
+            if (nome == "EXCEL;" || nome == "EXCEL<") && IsWindowVisible(child).as_bool() {
+                let mut rc = RECT::default();
+                if GetWindowRect(child, &mut rc).is_ok() {
+                    let mut pt = POINT {
+                        x: rc.left,
+                        y: rc.top,
+                    };
+                    if ScreenToClient(ctx.hwnd_top, &mut pt).as_bool() {
+                        let bottom = pt.y + (rc.bottom - rc.top);
+                        if bottom > ctx.bottom_cliente {
+                            ctx.bottom_cliente = bottom;
                         }
                     }
                 }
@@ -596,10 +627,11 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
             // de descendentes — as versões modernas do Excel não as expõem como filhos
             // diretos de XLMAIN, o que fazia a detecção antiga falhar e cair no
             // fallback escala(148) (barra sobreposta à Ribbon e área errada).
-            if let Some(bottom) = localizar_fim_formula_bar_excel(hwnd_top) {
-                if bottom > escala(20) && bottom < escala(350) {
-                    return bottom.clamp(escala(20), escala(350));
-                }
+            if let Some(bottom) = localizar_fim_formula_bar_excel(hwnd_top)
+                && bottom > escala(20)
+                && bottom < escala(350)
+            {
+                return bottom.clamp(escala(20), escala(350));
             }
         }
 
@@ -686,10 +718,11 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
             let mut rc = RECT::default();
             if GetWindowRect(doc_view, &mut rc).is_ok() {
                 let mut pt = POINT { x: rc.left, y: rc.top };
-                if ScreenToClient(hwnd_top, &mut pt).as_bool() {
-                    if pt.y >= escala(25) && pt.y < escala(250) {
-                        return pt.y.clamp(escala(25), escala(250));
-                    }
+                if ScreenToClient(hwnd_top, &mut pt).as_bool()
+                    && pt.y >= escala(25)
+                    && pt.y < escala(250)
+                {
+                    return pt.y.clamp(escala(25), escala(250));
                 }
             }
         }
@@ -715,6 +748,7 @@ pub const IDM_COR_VERDE: usize = 3008;
 pub const IDM_COR_AZUL: usize = 3009;
 pub const IDM_COR_ROXA: usize = 3010;
 pub const IDM_COR_VERMELHA: usize = 3011;
+pub const IDM_LIMPAR_COR_ABA: usize = 3012;
 
 /// Dados capturados antes de abrir o menu de contexto (fora do lock de `GLOBAL_TAB_MANAGER`).
 /// Permite construir e exibir o menu SEM segurar o lock global, evitando deadlock com
@@ -730,6 +764,8 @@ pub(crate) struct ContextMenuInfo {
 pub struct TabManager {
     subclass_manager: SubclassManager,
     estados: HashMap<isize, EstadoJanela>,
+    ordem_global: Vec<HWND>,
+    tab_colors: HashMap<isize, u32>,
     pub config: OfficeTabConfig,
 }
 
@@ -742,6 +778,8 @@ impl TabManager {
         Self {
             subclass_manager: SubclassManager::new(),
             estados: HashMap::new(),
+            ordem_global: Vec::new(),
+            tab_colors: HashMap::new(),
             config,
         }
     }
@@ -756,7 +794,7 @@ impl TabManager {
             ALTURA_BARRA_ABAS
         };
         let altura = crate::tab_control::calcular_altura_por_dpi(hwnd, base);
-        altura.max(20).min(96)
+        altura.clamp(20, 96)
     }
 
     /// Recarrega as configurações persistidas do registro (temas, posicionamento, etc.).
@@ -808,9 +846,9 @@ impl TabManager {
             },
         );
 
-        // Ativar timer periódico de atualização (800ms)
+        // Ativar timer periódico de atualização (350ms, sem I/O nem repintura redundante)
         unsafe {
-            let _ = SetTimer(hwnd, OFFICETAB_TIMER_ID, 800, None);
+            let _ = SetTimer(hwnd, OFFICETAB_TIMER_ID, 350, None);
         }
 
         // Sincronização inicial imediata
@@ -834,7 +872,9 @@ impl TabManager {
             }
 
             if IsZoomed(hwnd_origem).as_bool() {
-                let _ = ShowWindow(hwnd_alvo, SW_MAXIMIZE);
+                if !IsZoomed(hwnd_alvo).as_bool() {
+                    let _ = ShowWindow(hwnd_alvo, SW_MAXIMIZE);
+                }
             } else {
                 let mut rc = RECT::default();
                 if GetWindowRect(hwnd_origem, &mut rc).is_ok() {
@@ -858,11 +898,11 @@ impl TabManager {
             // forjado com lParam=0 desreferenciava handle nulo nos internos MDI do
             // Excel e derrubava o processo ao alternar abas (Access Violation).
 
-            // IMPORTANTE (Excel 2013+ SDI / Word MDI): NÃO ocultamos a janela de origem
-            // com SW_HIDE. No Excel SDI cada pasta de trabalho é uma janela XLMAIN
-            // top-level que CONTÉM a própria Ribbon/menus; ocultá-la faz a interface
-            // inteira sumir da tela ("menus somem"). Mantemos todas as janelas visíveis
-            // e apenas trazemos o documento de destino para frente/ativo.
+            // Oculta a janela anterior APÓS exibir e ativar a de destino para manter
+            // o Modo Janela Única em toda a suíte (incluindo Word e Excel SDI).
+            if hwnd_alvo != hwnd_origem && IsWindowVisible(hwnd_alvo).as_bool() {
+                let _ = ShowWindow(hwnd_origem, SW_HIDE);
+            }
 
             // Garante reposicionamento imediato da área do documento na janela alvo
             // (evita linha 1 coberta após troca de aba no Excel SDI).
@@ -888,16 +928,20 @@ impl TabManager {
                         return;
                     }
                     let altura_barra = self.obter_altura_barra(hwnd);
-                    let y_ribbon = estado.ult_y_ribbon;
+                    let y_ribbon = if estado.ult_y_ribbon > 0 {
+                        estado.ult_y_ribbon
+                    } else {
+                        calcular_y_ribbon(hwnd)
+                    };
                     let y_doc = y_ribbon + altura_barra;
-                    if let Some(dv) = estado.hwnd_doc_view {
-                        if windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(dv).as_bool() {
-                            let h_status = crate::tab_manager::calcular_altura_status_bar(hwnd, altura_cliente);
-                            let h_doc = (altura_cliente - y_doc - h_status).max(10);
-                            if y_doc >= 0 && h_doc > 0 && largura_cliente > 0 && altura_cliente > 0 {
-                                let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(dv, 0, y_doc, largura_cliente, h_doc, true);
-                                crate::tab_manager::log_debug(&format!("ajustar_area_documento_apos_alternancia: MoveWindow XLDESK 0x{:X} y={} h={}", dv.0 as usize, y_doc, h_doc));
-                            }
+                    if let Some(dv) = estado.hwnd_doc_view
+                        && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(dv).as_bool()
+                    {
+                        let h_status = crate::tab_manager::calcular_altura_status_bar(hwnd, altura_cliente);
+                        let h_doc = (altura_cliente - y_doc - h_status).max(10);
+                        if y_doc >= 0 && h_doc > 0 && largura_cliente > 0 && altura_cliente > 0 {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(dv, 0, y_doc, largura_cliente, h_doc, true);
+                            crate::tab_manager::log_debug(&format!("ajustar_area_documento_apos_alternancia: MoveWindow XLDESK 0x{:X} y={} h={}", dv.0 as usize, y_doc, h_doc));
                         }
                     }
                 }
@@ -913,6 +957,11 @@ impl TabManager {
             if !IsWindow(hwnd).as_bool() {
                 log_debug(&format!("sincronizar_janela: HWND inválido 0x{:X}", hwnd.0 as usize));
                 self.estados.remove(&(hwnd.0 as isize));
+                return Ok(());
+            }
+
+            // Janela oculta em segundo plano (Modo Janela Única) não deve sincronizar layout
+            if !IsWindowVisible(hwnd).as_bool() {
                 return Ok(());
             }
 
@@ -989,49 +1038,39 @@ impl TabManager {
                 return Ok(());
             }
 
-            // Excel: esconder abas quando FullpageUIHost / Screen cobre a janela (modo de apresentação/Visualização)
-            if app_tipo == TipoAppOffice::Excel {
-                if encontrar_fullpage_ou_screen(hwnd).is_some() {
-                    // Esconder imediatamente sem checar tamanho para garantir que não apareça
-                    if let Some(estado) = self.estados.get_mut(&(hwnd.0 as isize))
-                        && let Some(ref tab) = estado.tab_control
-                    {
-                        let _ = ShowWindow(tab.hwnd, SW_HIDE);
-                    }
-                    log_debug(&format!("sincronizar_janela: Excel FullpageUIHost/Screen detectado - abas ocultas HWND 0x{:X}", hwnd.0 as usize));
-                    return Ok(());
+            // Excel: esconder abas na tela de abertura ("Boa noite / Novo") ou Backstage
+            // quando nenhuma planilha EXCEL7 está visível ou há FullpageUIHost/Screen.
+            if app_tipo == TipoAppOffice::Excel
+                && (encontrar_fullpage_ou_screen(hwnd).is_some()
+                    || !tem_classe_filha_visivel(hwnd, "EXCEL7"))
+            {
+                if let Some(estado) = self.estados.get_mut(&(hwnd.0 as isize))
+                    && let Some(ref tab) = estado.tab_control
+                {
+                    let _ = ShowWindow(tab.hwnd, SW_HIDE);
                 }
+                log_debug(&format!(
+                    "sincronizar_janela: Excel tela inicial/sem EXCEL7 visível - abas ocultas HWND 0x{:X}",
+                    hwnd.0 as usize
+                ));
+                return Ok(());
             }
 
             // Word: esconder abas na tela de abertura (Start Screen).
             // Na tela inicial do Word a _WwF permanece visível (engana o fallback de
             // localizar_area_documento), mas a _WwG (área de edição do documento) NÃO
             // está visível — é o estado exato de "nenhum documento aberto".
-            // Usamos EnumChildWindows (igual ao teste) para achar QUALQUER _WwG visível,
-            // pois FindWindowExW só retorna a primeira na Z-order.
-            if app_tipo == TipoAppOffice::Word {
-                let mut wwg_encontrado = false;
-                unsafe {
-                    let hwnd_parent = hwnd;
-                    let mut cb = Some(enum_wwg_callback as unsafe extern "system" fn(HWND, LPARAM) -> BOOL);
-                    let mut ctx = EnumWwgCtx {
-                        encontrado: &mut wwg_encontrado,
-                    };
-                    EnumChildWindows(hwnd_parent, cb, LPARAM(&mut ctx as *mut _ as isize));
+            if app_tipo == TipoAppOffice::Word && !tem_classe_filha_visivel(hwnd, "_WwG") {
+                if let Some(estado) = self.estados.get_mut(&(hwnd.0 as isize))
+                    && let Some(ref tab) = estado.tab_control
+                {
+                    let _ = ShowWindow(tab.hwnd, SW_HIDE);
                 }
-                let documento_visivel = wwg_encontrado;
-                if !documento_visivel {
-                    if let Some(estado) = self.estados.get_mut(&(hwnd.0 as isize))
-                        && let Some(ref tab) = estado.tab_control
-                    {
-                        let _ = ShowWindow(tab.hwnd, SW_HIDE);
-                    }
-                    log_debug(&format!(
-                        "sincronizar_janela: Word tela de abertura (_WwG invisível) - abas ocultas HWND 0x{:X}",
-                        hwnd.0 as usize
-                    ));
-                    return Ok(());
-                }
+                log_debug(&format!(
+                    "sincronizar_janela: Word tela de abertura (_WwG invisível) - abas ocultas HWND 0x{:X}",
+                    hwnd.0 as usize
+                ));
+                return Ok(());
             }
 
             // Documento em edição ativo: garantir que o controle de abas esteja visível
@@ -1046,6 +1085,7 @@ impl TabManager {
             let altura_barra = self.obter_altura_barra(hwnd);
             let font_name = self.config.theme.font_name.clone();
             let font_size = self.config.theme.font_size;
+            let janelas_gerenciadas: Vec<isize> = self.estados.keys().copied().collect();
 
             let estado = match self.estados.get_mut(&(hwnd.0 as isize)) {
                 Some(e) => e,
@@ -1071,6 +1111,7 @@ impl TabManager {
                 || y_ribbon != estado.ult_y_ribbon;
 
             // Criar controle de abas se ainda não existir
+            let mut tab_recem_criado = false;
             if estado.tab_control.is_none() {
                 match TabControl::new(
                     hwnd,
@@ -1090,6 +1131,7 @@ impl TabManager {
                         estado.ult_largura = largura_cliente;
                         estado.ult_altura = altura_cliente;
                         estado.ult_y_ribbon = y_ribbon;
+                        tab_recem_criado = true;
                     }
                     Err(e) => {
                         log_debug(&format!("ERRO AO CRIAR TabControl: {:?}", e));
@@ -1103,46 +1145,70 @@ impl TabManager {
                 estado.ult_y_ribbon = y_ribbon;
             }
 
-            // Manter o TabControl no topo da Z-order: o FullpageUIHost do Excel cobre
-            // toda a área do cliente (incluindo a barra de abas) e precisa ser superado
-            // a cada sincronização, senão a barra fica invisível.
-            if let Some(ref tab) = estado.tab_control {
-                // Se o TabControl estiver oculto (apresentação/Fullpage), não o traga ao topo nem invalide
-                if IsWindowVisible(tab.hwnd).as_bool() {
+            // Manter o TabControl no topo da Z-order sem disparar UpdateWindow dentro do lock
+            // (UpdateWindow dentro do lock causava falha no try_lock de WM_PAINT -> barra branca!).
+            if let Some(ref tab) = estado.tab_control
+                && IsWindowVisible(tab.hwnd).as_bool()
+                && (layout_mudou || tab_recem_criado)
+            {
+                let _ = SetWindowPos(
+                    tab.hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                if let Some(dv) = estado.hwnd_doc_view {
                     let _ = SetWindowPos(
+                        dv,
                         tab.hwnd,
-                        HWND_TOP,
                         0,
                         0,
                         0,
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
-                    // Forçar invalidação da barra logo após trazer ao topo
-                    let _ = InvalidateRect(tab.hwnd, None, true);
-                    let _ = UpdateWindow(tab.hwnd);
-                    // Garantir que a barra fique acima do documento
-                    if let Some(dv) = estado.hwnd_doc_view {
-                        let _ = SetWindowPos(dv, tab.hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    }
                 }
+                let _ = InvalidateRect(tab.hwnd, None, false);
             }
 
-            // Deslocar área do documento para baixo da barra de abas apenas quando o layout mudar
+            // Deslocar área do documento para baixo da barra de abas SOMENTE quando a geometria
+            // real de `dv` divergir do alvo (elimina loop infinito de MoveWindow/WM_SIZE/piscada branca)
             if let Some(dv) = estado.hwnd_doc_view
+                && IsWindowVisible(dv).as_bool()
             {
                 let y_doc = y_ribbon + altura_barra;
-                let layout_mudou_ou_dimensao = layout_mudou
-                    || y_doc != estado.ult_y_doc
-                    || largura_cliente != estado.ult_x_doc;
-                if layout_mudou_ou_dimensao || estado.hwnd_doc_view.is_some() {
-                    let visivel = IsWindowVisible(dv).as_bool();
-                    if visivel {
-                        let h_status = calcular_altura_status_bar(hwnd, altura_cliente);
-                        let h_doc = (altura_cliente - y_doc - h_status).max(10);
-                        if y_doc >= 0 && h_doc > 0 && largura_cliente > 0 && altura_cliente > 0 {
-                            let _ = MoveWindow(dv, 0, y_doc, largura_cliente, h_doc, true);
+                let h_status = calcular_altura_status_bar(hwnd, altura_cliente);
+                let h_doc = (altura_cliente - y_doc - h_status).max(10);
+                if y_doc >= 0 && h_doc > 0 && largura_cliente > 0 && altura_cliente > 0 {
+                    let mut precisa_mover = layout_mudou
+                        || tab_recem_criado
+                        || y_doc != estado.ult_y_doc
+                        || largura_cliente != estado.ult_x_doc;
+                    if !precisa_mover {
+                        let mut rc_dv = RECT::default();
+                        if GetWindowRect(dv, &mut rc_dv).is_ok() {
+                            let mut pt = POINT {
+                                x: rc_dv.left,
+                                y: rc_dv.top,
+                            };
+                            if ScreenToClient(hwnd, &mut pt).as_bool() {
+                                let w_dv = rc_dv.right - rc_dv.left;
+                                let h_dv = rc_dv.bottom - rc_dv.top;
+                                if pt.x != 0
+                                    || (pt.y - y_doc).abs() > 1
+                                    || (w_dv - largura_cliente).abs() > 1
+                                    || (h_dv - h_doc).abs() > 2
+                                {
+                                    precisa_mover = true;
+                                }
+                            }
                         }
+                    }
+                    if precisa_mover {
+                        let _ = MoveWindow(dv, 0, y_doc, largura_cliente, h_doc, true);
                         estado.ult_y_doc = y_doc;
                         estado.ult_x_doc = largura_cliente;
                     }
@@ -1152,8 +1218,32 @@ impl TabManager {
             // Popular abas com documentos abertos
             // As janelas não ativas do Word ficam ocultas no modo de abas,
             // mas continuam sendo documentos abertos e precisam permanecer
-            // representadas na barra.
+            // representadas na barra. Janelas ocultas nunca gerenciadas (ex: preload "Word")
+            // são filtradas para evitar abas fantasmas.
             let mut docs_processo = listar_janelas_processo();
+            docs_processo.retain(|(h, tit)| {
+                let vis = IsWindowVisible(*h).as_bool();
+                if !vis && !IsIconic(*h).as_bool() {
+                    return janelas_gerenciadas.contains(&(h.0 as isize));
+                }
+                // Evita aba fantasma de janela vazia/tela inicial (ex: "Excel" sem EXCEL7 ou "Word" sem _WwG)
+                if vis {
+                    let tipo = obter_tipo_app(&extrair_classe_janela(*h));
+                    if tipo == TipoAppOffice::Excel
+                        && tit.eq_ignore_ascii_case("Excel")
+                        && !tem_classe_filha_visivel(*h, "EXCEL7")
+                    {
+                        return false;
+                    }
+                    if tipo == TipoAppOffice::Word
+                        && tit.eq_ignore_ascii_case("Word")
+                        && !tem_classe_filha_visivel(*h, "_WwG")
+                    {
+                        return false;
+                    }
+                }
+                true
+            });
             
             if docs_processo.is_empty() {
                 let tit = extrair_texto_janela(hwnd);
@@ -1165,18 +1255,18 @@ impl TabManager {
                 docs_processo.push((hwnd, tit_limpo));
             }
 
-            // Preserva rigorosamente a posição estável das abas (não altera a ordem ao alternar foco):
+            // Preserva rigorosamente a posição estável das abas em TODAS as janelas:
             let hwnds_atuais: Vec<HWND> = docs_processo.iter().map(|(h, _)| *h).collect();
-            estado.ordem_documentos.retain(|h| hwnds_atuais.contains(h));
+            self.ordem_global.retain(|h| hwnds_atuais.contains(h));
 
             for &h in &hwnds_atuais {
-                if !estado.ordem_documentos.contains(&h) {
-                    estado.ordem_documentos.push(h);
+                if !self.ordem_global.contains(&h) {
+                    self.ordem_global.push(h);
                 }
             }
 
             let mut docs_estaveis: Vec<(HWND, String)> = Vec::new();
-            for &h in &estado.ordem_documentos {
+            for &h in &self.ordem_global {
                 if let Some((_, tit)) = docs_processo.iter().find(|(dh, _)| *dh == h) {
                     docs_estaveis.push((h, tit.clone()));
                 }
@@ -1185,12 +1275,21 @@ impl TabManager {
             let novos_titulos: Vec<String> = docs_estaveis.iter().map(|(_, t)| t.clone()).collect();
             let novos_hwnds: Vec<HWND> = docs_estaveis.iter().map(|(h, _)| *h).collect();
 
-            if let Some(ref tab) = estado.tab_control {
+            if let Some(estado) = self.estados.get_mut(&(hwnd.0 as isize))
+                && let Some(ref tab) = estado.tab_control
+            {
                 if novos_titulos != estado.titulos_cache || novos_hwnds != estado.doc_hwnds {
                     tab.clear_tabs();
 
-                    for (idx, (doc_hwnd, doc_título)) in docs_estaveis.iter().enumerate() {
-                        let _ = tab.add_tab(idx as i32, doc_título);
+                    for (idx, (doc_hwnd, doc_titulo)) in docs_estaveis.iter().enumerate() {
+                        // Garante largura mínima generosa (~24 chars) no SysTabControl32 para
+                        // exibir o nome completo do arquivo sem alargar o botão '+'
+                        let titulo_medicao = if doc_titulo.chars().count() < 24 {
+                            format!("{:<24}", doc_titulo)
+                        } else {
+                            doc_titulo.clone()
+                        };
+                        let _ = tab.add_tab(idx as i32, &titulo_medicao);
                         if *doc_hwnd == hwnd {
                             let _ = tab.set_selected_tab(idx as i32);
                         }
@@ -1249,6 +1348,10 @@ impl TabManager {
         if sel >= 0 && (sel as usize) < total_docs {
             let alvo = doc_hwnds[sel as usize];
             if alvo != hwnd {
+                // Mantém na janela de origem a aba correspondente a ela selecionada
+                if let Some(pos_origem) = doc_hwnds.iter().position(|&h| h == hwnd) {
+                    let _ = tab.set_selected_tab(pos_origem as i32);
+                }
                 static ULTIMA_TROCA: Mutex<Option<(isize, std::time::Instant)>> = Mutex::new(None);
                 let agora = std::time::Instant::now();
                 if let Ok(mut lock) = ULTIMA_TROCA.lock() {
@@ -1346,50 +1449,106 @@ impl TabManager {
 
         let accent_color = theme.custom_accent_color.unwrap_or(0x00185ABD);
         let border_cr = COLORREF(crate::theme::Theme::to_colorref(theme.tab_border));
+        let app_tipo = obter_tipo_app(&extrair_classe_janela(hwnd));
 
         unsafe {
+            let mut rc_bar = RECT::default();
+            if GetClientRect(tab.hwnd, &mut rc_bar).is_err() || rc_bar.bottom <= rc_bar.top {
+                rc_bar = rc;
+            }
+            let dpi_scale = |px: i32| -> i32 {
+                crate::tab_control::calcular_altura_por_dpi(draw.hdr.hwndFrom, px)
+            };
+            let margin_v = dpi_scale(2).max(2);
+            let margin_h = dpi_scale(2).max(1);
+            let pill_top = rc.top.max(rc_bar.top) + margin_v;
+            let pill_bottom = (rc.bottom.min(rc_bar.bottom) - margin_v).max(pill_top + 12);
+            let pill_rc = RECT {
+                left: rc.left + margin_h,
+                top: pill_top,
+                right: (rc.right - margin_h).max(rc.left + margin_h + 12),
+                bottom: pill_bottom,
+            };
+
+            let misturar_com_branco = |cor: u32, fator_branco: f32| -> u32 {
+                let r = ((cor >> 16) & 0xFF) as f32;
+                let g = ((cor >> 8) & 0xFF) as f32;
+                let b = (cor & 0xFF) as f32;
+                let nr = (r * (1.0 - fator_branco) + 255.0 * fator_branco).round() as u32;
+                let ng = (g * (1.0 - fator_branco) + 255.0 * fator_branco).round() as u32;
+                let nb = (b * (1.0 - fator_branco) + 255.0 * fator_branco).round() as u32;
+                ((nr & 0xFF) << 16) | ((ng & 0xFF) << 8) | (nb & 0xFF)
+            };
+
+            let escurecer_cor = |cor: u32, valor: u8| -> u32 {
+                let r = (((cor >> 16) & 0xFF) as u8).saturating_sub(valor);
+                let g = (((cor >> 8) & 0xFF) as u8).saturating_sub(valor);
+                let b = ((cor & 0xFF) as u8).saturating_sub(valor);
+                ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+            };
+
+            // Desenha a forma da aba fiel ao estilo Office Tab (Word suave, Excel trapézio, PowerPoint angular)
+            let desenhar_forma_aba = |hdc: HDC, r: RECT, bg_rgb: u32, border_rgb: u32, border_w: i32| {
+                let pen = CreatePen(PS_SOLID, border_w, COLORREF(crate::theme::Theme::to_colorref(border_rgb)));
+                let brush = CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(bg_rgb)));
+                let old_pen = SelectObject(hdc, pen);
+                let old_brush = SelectObject(hdc, brush);
+                match app_tipo {
+                    TipoAppOffice::Excel => {
+                        let slope = dpi_scale(7).min((r.right - r.left) / 4);
+                        let pts = [
+                            POINT { x: r.left, y: r.bottom },
+                            POINT { x: r.left + slope, y: r.top },
+                            POINT { x: r.right - slope, y: r.top },
+                            POINT { x: r.right, y: r.bottom },
+                        ];
+                        let _ = Polygon(hdc, &pts);
+                    }
+                    TipoAppOffice::PowerPoint => {
+                        let slope = dpi_scale(8).min((r.right - r.left) / 4);
+                        let pts = [
+                            POINT { x: r.left, y: r.bottom },
+                            POINT { x: r.left + slope, y: r.top },
+                            POINT { x: r.right - slope, y: r.top },
+                            POINT { x: r.right, y: r.bottom },
+                        ];
+                        let _ = Polygon(hdc, &pts);
+                    }
+                    _ => {
+                        let radius = dpi_scale(8).max(6);
+                        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
+                    }
+                }
+                let _ = SelectObject(hdc, old_brush);
+                let _ = SelectObject(hdc, old_pen);
+                let _ = DeleteObject(brush);
+                let _ = DeleteObject(pen);
+            };
+
+            let desenhar_oval = |hdc: HDC, r: RECT, bg_rgb: u32, border_rgb: u32, border_w: i32| {
+                let pen = CreatePen(PS_SOLID, border_w, COLORREF(crate::theme::Theme::to_colorref(border_rgb)));
+                let brush = CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(bg_rgb)));
+                let old_pen = SelectObject(hdc, pen);
+                let old_brush = SelectObject(hdc, brush);
+                let ell = (r.bottom - r.top).max(8);
+                let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, ell, ell);
+                let _ = SelectObject(hdc, old_brush);
+                let _ = SelectObject(hdc, old_pen);
+                let _ = DeleteObject(brush);
+                let _ = DeleteObject(pen);
+            };
+
             if is_plus {
                 // -----------------------------------------------------------
-                // Botão "+" (Novo Documento) com design moderno flutuante
+                // Botão "+" (Novo Documento) compacto no estilo do aplicativo
                 // -----------------------------------------------------------
-                let btn_rc = RECT {
-                    left: rc.left + 3,
-                    top: rc.top + 3,
-                    right: rc.right - 3,
-                    bottom: rc.bottom - 2,
-                };
-
                 let bg_color = if hot {
                     theme.hover_tab_bg
                 } else {
-                    theme.bar_background
+                    theme.inactive_tab_bg
                 };
-
-                let brush = CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(bg_color)));
-                let _ = FillRect(draw.hdc, &btn_rc, brush);
-                let _ = DeleteObject(brush);
-
-                if hot {
-                    // Borda sutil de destaque ao passar o mouse
-                    let border_brush = CreateSolidBrush(border_cr);
-                    let mut b_top = btn_rc;
-                    b_top.bottom = b_top.top + 1;
-                    let _ = FillRect(draw.hdc, &b_top, border_brush);
-
-                    let mut b_bottom = btn_rc;
-                    b_bottom.top = b_bottom.bottom - 1;
-                    let _ = FillRect(draw.hdc, &b_bottom, border_brush);
-
-                    let mut b_left = btn_rc;
-                    b_left.right = b_left.left + 1;
-                    let _ = FillRect(draw.hdc, &b_left, border_brush);
-
-                    let mut b_right = btn_rc;
-                    b_right.left = b_right.right - 1;
-                    let _ = FillRect(draw.hdc, &b_right, border_brush);
-
-                    let _ = DeleteObject(border_brush);
-                }
+                let plus_border = if hot { accent_color } else { theme.tab_border };
+                desenhar_forma_aba(draw.hdc, pill_rc, bg_color, plus_border, 1);
 
                 let text_color = if hot {
                     accent_color
@@ -1404,7 +1563,7 @@ impl TabManager {
                 );
 
                 let mut plus_str: [u16; 1] = [b'+' as u16];
-                let mut text_rc = btn_rc;
+                let mut text_rc = pill_rc;
                 let _ = DrawTextW(
                     draw.hdc,
                     &mut plus_str,
@@ -1413,78 +1572,140 @@ impl TabManager {
                 );
             } else {
                 // -----------------------------------------------------------
-                // Abas de Documentos (Design Premium Fluent / Modern Office)
+                // Abas de Documentos (Layout Office Tab + Etiquetas Coloridas)
                 // -----------------------------------------------------------
-                let bg_color = if selected {
-                    theme.active_tab_bg
+                let doc_key = estado
+                    .doc_hwnds
+                    .get(tab_idx)
+                    .map(|h| h.0 as isize)
+                    .unwrap_or(0);
+                let cor_etiqueta = self.tab_colors.get(&doc_key).copied();
+
+                let (bg_color, border_rgb, border_w, text_color) = if let Some(tag_cor) = cor_etiqueta {
+                    if selected {
+                        (
+                            escurecer_cor(tag_cor, 25),
+                            escurecer_cor(tag_cor, 35),
+                            dpi_scale(2).clamp(1, 2),
+                            0x00FFFFFF,
+                        )
+                    } else if hot {
+                        (
+                            misturar_com_branco(tag_cor, 0.55),
+                            tag_cor,
+                            1,
+                            0x001B1A19,
+                        )
+                    } else {
+                        (
+                            misturar_com_branco(tag_cor, 0.78),
+                            tag_cor,
+                            1,
+                            0x00252423,
+                        )
+                    }
+                } else if selected {
+                    (
+                        theme.active_tab_bg,
+                        accent_color,
+                        dpi_scale(2).clamp(1, 2),
+                        theme.active_tab_text,
+                    )
                 } else if hot {
-                    theme.hover_tab_bg
+                    (theme.hover_tab_bg, theme.tab_border, 1, theme.hover_tab_text)
                 } else {
-                    theme.inactive_tab_bg
+                    (
+                        theme.inactive_tab_bg,
+                        theme.tab_border,
+                        1,
+                        theme.inactive_tab_text,
+                    )
                 };
 
-                let brush = CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(bg_color)));
-                let _ = FillRect(draw.hdc, &rc, brush);
-                let _ = DeleteObject(brush);
+                desenhar_forma_aba(draw.hdc, pill_rc, bg_color, border_rgb, border_w);
 
-                if selected {
-                    // Indicador de destaque premium (Accent Bar de 3px no topo)
-                    let accent_brush =
-                        CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(accent_color)));
-                    let accent_rc = RECT {
-                        left: rc.left,
-                        top: rc.top,
-                        right: rc.right,
-                        bottom: rc.top + 3,
-                    };
-                    let _ = FillRect(draw.hdc, &accent_rc, accent_brush);
-                    let _ = DeleteObject(accent_brush);
-
-                    // Bordas laterais sutis (esquerda e direita)
-                    let border_brush = CreateSolidBrush(border_cr);
-                    let border_left = RECT {
-                        left: rc.left,
-                        top: rc.top + 3,
-                        right: rc.left + 1,
-                        bottom: rc.bottom,
-                    };
-                    let _ = FillRect(draw.hdc, &border_left, border_brush);
-
-                    let border_right = RECT {
-                        left: rc.right - 1,
-                        top: rc.top + 3,
-                        right: rc.right,
-                        bottom: rc.bottom,
-                    };
-                    let _ = FillRect(draw.hdc, &border_right, border_brush);
-                    let _ = DeleteObject(border_brush);
-
-                    // A base da aba ativa conecta perfeitamente ao documento
-                    let active_base_brush = CreateSolidBrush(COLORREF(
-                        crate::theme::Theme::to_colorref(theme.active_tab_bg),
-                    ));
-                    let base_rc = RECT {
-                        left: rc.left + 1,
-                        top: rc.bottom - 1,
-                        right: rc.right - 1,
-                        bottom: rc.bottom,
-                    };
-                    let _ = FillRect(draw.hdc, &base_rc, active_base_brush);
-                    let _ = DeleteObject(active_base_brush);
+                // Badge/Ícone do aplicativo à esquerda (como W / X / P do Office Tab)
+                let (badge_cor, badge_char) = match app_tipo {
+                    TipoAppOffice::Word => (0x00185ABD, b'W' as u16),
+                    TipoAppOffice::Excel => (0x00107C41, b'X' as u16),
+                    TipoAppOffice::PowerPoint => (0x00C43E1C, b'P' as u16),
+                    TipoAppOffice::Access => (0x00A4373A, b'A' as u16),
+                    TipoAppOffice::Project => (0x0031752F, b'J' as u16),
+                    TipoAppOffice::Visio => (0x003955A3, b'V' as u16),
+                    TipoAppOffice::Publisher => (0x00008272, b'B' as u16),
+                    TipoAppOffice::Desconhecido => (0x00185ABD, b'D' as u16),
+                };
+                let slope_offset = match app_tipo {
+                    TipoAppOffice::Excel => dpi_scale(7),
+                    TipoAppOffice::PowerPoint => dpi_scale(8),
+                    _ => dpi_scale(3),
+                };
+                let badge_size = dpi_scale(15).max(12);
+                let badge_x = pill_rc.left + slope_offset + dpi_scale(5);
+                let badge_y = pill_rc.top + (pill_rc.bottom - pill_rc.top - badge_size) / 2;
+                let badge_rc = RECT {
+                    left: badge_x,
+                    top: badge_y,
+                    right: badge_x + badge_size,
+                    bottom: badge_y + badge_size,
+                };
+                let badge_bg = if selected && text_color == 0x00FFFFFF {
+                    0x00FFFFFF
                 } else {
-                    // Aba inativa: divisor vertical sutil à direita para separar abas
-                    let div_brush = CreateSolidBrush(border_cr);
-                    let div_rc = RECT {
-                        left: rc.right - 1,
-                        top: rc.top + 5,
-                        right: rc.right,
-                        bottom: rc.bottom - 5,
-                    };
-                    let _ = FillRect(draw.hdc, &div_rc, div_brush);
-                    let _ = DeleteObject(div_brush);
+                    badge_cor
+                };
+                let badge_fg = if selected && text_color == 0x00FFFFFF {
+                    badge_cor
+                } else {
+                    0x00FFFFFF
+                };
+                let pen_b = CreatePen(PS_SOLID, 1, COLORREF(crate::theme::Theme::to_colorref(badge_bg)));
+                let brush_b = CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(badge_bg)));
+                let old_pb = SelectObject(draw.hdc, pen_b);
+                let old_bb = SelectObject(draw.hdc, brush_b);
+                let _ = RoundRect(draw.hdc, badge_rc.left, badge_rc.top, badge_rc.right, badge_rc.bottom, 4, 4);
+                let _ = SelectObject(draw.hdc, old_bb);
+                let _ = SelectObject(draw.hdc, old_pb);
+                let _ = DeleteObject(brush_b);
+                let _ = DeleteObject(pen_b);
+
+                let _ = SetBkMode(draw.hdc, TRANSPARENT);
+                let _ = SetTextColor(draw.hdc, COLORREF(crate::theme::Theme::to_colorref(badge_fg)));
+                let hfont_badge = CreateFontW(
+                    -dpi_scale(10).max(9),
+                    0,
+                    0,
+                    0,
+                    FW_BOLD.0 as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET.0 as u32,
+                    OUT_DEFAULT_PRECIS.0 as u32,
+                    CLIP_DEFAULT_PRECIS.0 as u32,
+                    CLEARTYPE_QUALITY.0 as u32,
+                    (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                    w!("Segoe UI"),
+                );
+                let old_fb = if !hfont_badge.is_invalid() {
+                    SelectObject(draw.hdc, hfont_badge)
+                } else {
+                    HGDIOBJ::default()
+                };
+                let mut badge_glyph = [badge_char];
+                let mut badge_text_rc = badge_rc;
+                let _ = DrawTextW(
+                    draw.hdc,
+                    &mut badge_glyph,
+                    &mut badge_text_rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                if !hfont_badge.is_invalid() {
+                    let _ = SelectObject(draw.hdc, old_fb);
+                    let _ = DeleteObject(hfont_badge);
                 }
 
-                // Título do Documento com ClearType e alinhamento impecável
+                // Título do Documento (em negrito quando a aba está ativa)
                 let titulo = if tab_idx < estado.titulos_cache.len() {
                     &estado.titulos_cache[tab_idx]
                 } else {
@@ -1492,31 +1713,51 @@ impl TabManager {
                 };
 
                 let show_close = theme.show_close_button;
+                let close_size = dpi_scale(16);
+                let close_margin = dpi_scale(6) + if matches!(app_tipo, TipoAppOffice::Excel | TipoAppOffice::PowerPoint) { dpi_scale(4) } else { 0 };
+                let text_left = badge_rc.right + dpi_scale(6);
                 let text_right = if show_close {
-                    rc.right - 34
+                    pill_rc.right - close_size - close_margin - dpi_scale(3)
                 } else {
-                    rc.right - 8
+                    pill_rc.right - dpi_scale(8)
                 };
                 let mut text_rc = RECT {
-                    left: rc.left + 12,
-                    top: rc.top,
-                    right: text_right.max(rc.left + 12),
-                    bottom: rc.bottom,
+                    left: text_left,
+                    top: pill_rc.top,
+                    right: text_right.max(text_left),
+                    bottom: pill_rc.bottom,
                 };
 
-                let text_color = if selected {
-                    theme.active_tab_text
-                } else if hot {
-                    theme.hover_tab_text
-                } else {
-                    theme.inactive_tab_text
-                };
-
-                let _ = SetBkMode(draw.hdc, TRANSPARENT);
                 let _ = SetTextColor(
                     draw.hdc,
                     COLORREF(crate::theme::Theme::to_colorref(text_color)),
                 );
+
+                let hfont_titulo = if selected {
+                    CreateFontW(
+                        -dpi_scale(12).max(10),
+                        0,
+                        0,
+                        0,
+                        FW_SEMIBOLD.0 as i32,
+                        0,
+                        0,
+                        0,
+                        DEFAULT_CHARSET.0 as u32,
+                        OUT_DEFAULT_PRECIS.0 as u32,
+                        CLIP_DEFAULT_PRECIS.0 as u32,
+                        CLEARTYPE_QUALITY.0 as u32,
+                        (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                        w!("Segoe UI"),
+                    )
+                } else {
+                    windows::Win32::Graphics::Gdi::HFONT::default()
+                };
+                let old_ft = if !hfont_titulo.is_invalid() {
+                    SelectObject(draw.hdc, hfont_titulo)
+                } else {
+                    HGDIOBJ::default()
+                };
 
                 let mut utf16: Vec<u16> = titulo.encode_utf16().collect();
                 let _ = DrawTextW(
@@ -1525,17 +1766,15 @@ impl TabManager {
                     &mut text_rc,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
+                if !hfont_titulo.is_invalid() {
+                    let _ = SelectObject(draw.hdc, old_ft);
+                    let _ = DeleteObject(hfont_titulo);
+                }
 
-                // Botão de fechar elegante ("×") — SEMPRE visível em todas as abas
-                // de documento (selecionadas, com hover ou não), como no Office Tab comercial
+                // Botão de fechar elegante ("×") — centralizado na aba
                 if show_close {
-                    let dpi_scale = |px: i32| -> i32 {
-                        crate::tab_control::calcular_altura_por_dpi(draw.hdr.hwndFrom, px)
-                    };
-                    let close_size = dpi_scale(20);
-                    let close_margin = dpi_scale(8);
-                    let close_x = rc.right - close_size - close_margin;
-                    let close_y = rc.top + (rc.bottom - rc.top - close_size) / 2;
+                    let close_x = pill_rc.right - close_size - close_margin;
+                    let close_y = pill_rc.top + (pill_rc.bottom - pill_rc.top - close_size) / 2;
                     let mut close_rc = RECT {
                         left: close_x,
                         top: close_y,
@@ -1555,29 +1794,25 @@ impl TabManager {
                     }
 
                     if x_hover {
-                        // Fluent Close Button Hover: badge suavemente avermelhado com cantos arredondados
                         let bg_hover_rc = RECT {
                             left: close_x - 2,
                             top: close_y - 2,
                             right: close_x + close_size + 2,
                             bottom: close_y + close_size + 2,
                         };
-                        let red_bg_brush = CreateSolidBrush(COLORREF(
-                            crate::theme::Theme::to_colorref(0x00FDE7E9),
-                        ));
-                        let _ = FillRect(draw.hdc, &bg_hover_rc, red_bg_brush);
-                        let _ = DeleteObject(red_bg_brush);
+                        desenhar_oval(draw.hdc, bg_hover_rc, 0x00FDE7E9, 0x00FDE7E9, 1);
 
-                        // Glyph '×' em vermelho carmesim Fluent vivo
                         let _ = SetTextColor(
                             draw.hdc,
                             COLORREF(crate::theme::Theme::to_colorref(0x00C42B1C)),
                         );
                     } else {
-                        let close_color = if selected {
-                            0x00507A5E // Verde suave elegante harmonizado com o tom esverdeado da aba ativa
+                        let close_color = if text_color == 0x00FFFFFF {
+                            0x00F0F0F0
+                        } else if selected {
+                            0x00507A5E
                         } else {
-                            0x008A8886 // Cinza sutil para aba inativa
+                            0x008A8886
                         };
                         let _ = SetTextColor(
                             draw.hdc,
@@ -1586,10 +1821,9 @@ impl TabManager {
                     }
 
                     let mut x_glyph: [u16; 1] = [0x00D7]; // '×' (U+00D7)
-
-                    // Fonte maior e em negrito para o '×' ficar bem visível e clicável
+                    let x_font_h = -dpi_scale(14).max(11);
                     let hfont_x = CreateFontW(
-                        -20, // altura em pixels (negativo = altura de célula)
+                        x_font_h,
                         0,
                         0,
                         0,
@@ -1622,15 +1856,15 @@ impl TabManager {
                         let _ = DeleteObject(hfont_x);
                     }
                 }
+                let _ = border_cr;
             }
         }
 
         Some(CDRF_SKIPDEFAULT)
     }
 
-    /// Pinta manualmente o TabControl reutilizando processar_custom_draw com
-    /// NMCUSTOMDRAW sintetizados. Usado pelo WM_PAINT do próprio controle porque
-    /// no Excel o NM_CUSTOMDRAW enviado ao pai é engolido (ver despachar_tab_paint).
+    /// Pinta o TabControl com Double-Buffering em memória (BitBlt único), eliminando
+    /// completamente flicker branco durante inicialização, hover e alternância de abas.
     fn pintar_tab_control(&self, hwnd_tab: HWND, hdc: HDC, _rc_paint: RECT) {
         let mut hwnd_parent = HWND::default();
         let mut tab_count = 0i32;
@@ -1649,16 +1883,32 @@ impl TabManager {
             return;
         }
 
-        // Rect completo do cliente para o fundo da barra (ps.rcPaint pode vir vazio)
         let mut rc_bar = RECT::default();
         unsafe {
             let _ = GetClientRect(hwnd_tab, &mut rc_bar);
-            let theme = self.tema_da_janela(hwnd_parent);
-            let brush =
-                CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(theme.bar_background)));
-            let _ = FillRect(hdc, &rc_bar, brush);
-            let _ = DeleteObject(brush);
         }
+        let largura = rc_bar.right - rc_bar.left;
+        let altura = rc_bar.bottom - rc_bar.top;
+        if largura <= 0 || altura <= 0 {
+            return;
+        }
+
+        // Prepara buffer offscreen em memória para renderização atômica sem flicker
+        let (target_dc, mem_dc_opt, mem_bmp_opt, old_bmp_opt) = unsafe {
+            let mem_dc = CreateCompatibleDC(hdc);
+            if !mem_dc.is_invalid() {
+                let mem_bmp = CreateCompatibleBitmap(hdc, largura, altura);
+                if !mem_bmp.is_invalid() {
+                    let old_bmp = SelectObject(mem_dc, mem_bmp);
+                    (mem_dc, Some(mem_dc), Some(mem_bmp), Some(old_bmp))
+                } else {
+                    let _ = DeleteDC(mem_dc);
+                    (hdc, None, None, None)
+                }
+            } else {
+                (hdc, None, None, None)
+            }
+        };
 
         // 1. Fundo da barra (equivale a CDDS_PREPAINT)
         let nmcd_bg = NMCUSTOMDRAW {
@@ -1668,7 +1918,7 @@ impl TabManager {
                 code: NM_CUSTOMDRAW,
             },
             dwDrawStage: CDDS_PREPAINT,
-            hdc,
+            hdc: target_dc,
             rc: rc_bar,
             dwItemSpec: 0,
             uItemState: NMCUSTOMDRAW_DRAW_STATE_FLAGS(0),
@@ -1716,13 +1966,24 @@ impl TabManager {
                     code: NM_CUSTOMDRAW,
                 },
                 dwDrawStage: CDDS_ITEMPREPAINT,
-                hdc,
+                hdc: target_dc,
                 rc: item_rc,
                 dwItemSpec: i as usize,
                 uItemState: NMCUSTOMDRAW_DRAW_STATE_FLAGS(state),
                 lItemlParam: LPARAM(0),
             };
             let _ = self.processar_custom_draw(hwnd_parent, &nmcd);
+        }
+
+        // Transfere o quadro completo para a tela de uma só vez e libera recursos GDI
+        if let (Some(mem_dc), Some(mem_bmp), Some(old_bmp)) = (mem_dc_opt, mem_bmp_opt, old_bmp_opt)
+        {
+            unsafe {
+                let _ = BitBlt(hdc, 0, 0, largura, altura, mem_dc, 0, 0, SRCCOPY);
+                let _ = SelectObject(mem_dc, old_bmp);
+                let _ = DeleteObject(mem_bmp);
+                let _ = DeleteDC(mem_dc);
+            }
         }
     }
 
@@ -1805,61 +2066,64 @@ impl TabManager {
             || theme.name.eq_ignore_ascii_case("Light");
 
         if usar_paleta_app {
+            theme.bar_background = 0x00F5F6F8;
+            theme.inactive_tab_bg = 0x00EAECEF;
+            theme.inactive_tab_text = 0x00323130;
+            theme.hover_tab_text = 0x00201F1E;
             match app_tipo {
                 TipoAppOffice::Word => {
-                    theme.active_tab_bg = 0x00EBF1FB;
-                    theme.active_tab_text = 0x00185ABD;
-                    theme.hover_tab_bg = 0x00F0F5FD;
+                    theme.active_tab_bg = 0x00185ABD;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00D0E2FA;
                     theme.tab_border = 0x00B8D0F0;
                     theme.custom_accent_color = Some(0x00185ABD);
                 }
                 TipoAppOffice::Excel => {
-                    theme.active_tab_bg = 0x00FFFFFF;
-                    theme.active_tab_text = 0x00107C41;
-                    theme.hover_tab_bg = 0x00E8F5E9;
+                    theme.active_tab_bg = 0x00107C41;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00D4EDDA;
                     theme.tab_border = 0x00A5D6A7;
                     theme.custom_accent_color = Some(0x00107C41);
-                    theme.bar_background = 0x00107C41;
                 }
                 TipoAppOffice::PowerPoint => {
-                    theme.active_tab_bg = 0x00FDF0EC;
-                    theme.active_tab_text = 0x00A02C0E;
-                    theme.hover_tab_bg = 0x00FFF5F2;
+                    theme.active_tab_bg = 0x00C43E1C;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00FBDAD1;
                     theme.tab_border = 0x00F5C8BC;
                     theme.custom_accent_color = Some(0x00C43E1C);
                 }
                 TipoAppOffice::Access => {
-                    theme.active_tab_bg = 0x00FBF0F1;
-                    theme.active_tab_text = 0x00802225;
-                    theme.hover_tab_bg = 0x00FDF5F6;
+                    theme.active_tab_bg = 0x00A4373A;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00F5D6D7;
                     theme.tab_border = 0x00E8BFC1;
                     theme.custom_accent_color = Some(0x00A4373A);
                 }
                 TipoAppOffice::Project => {
-                    theme.active_tab_bg = 0x00EFF6EF;
-                    theme.active_tab_text = 0x0020521E;
-                    theme.hover_tab_bg = 0x00F5FAF5;
+                    theme.active_tab_bg = 0x0031752F;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00D8ECD7;
                     theme.tab_border = 0x00BFDDBE;
                     theme.custom_accent_color = Some(0x0031752F);
                 }
                 TipoAppOffice::Visio => {
-                    theme.active_tab_bg = 0x00EFF2FA;
-                    theme.active_tab_text = 0x00243870;
-                    theme.hover_tab_bg = 0x00F5F7FC;
+                    theme.active_tab_bg = 0x003955A3;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00D8E0F4;
                     theme.tab_border = 0x00BDCCEB;
                     theme.custom_accent_color = Some(0x003955A3);
                 }
                 TipoAppOffice::Publisher => {
-                    theme.active_tab_bg = 0x00EBF6F5;
-                    theme.active_tab_text = 0x00005C51;
-                    theme.hover_tab_bg = 0x00F2FAF9;
+                    theme.active_tab_bg = 0x00008272;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00CCEBE7;
                     theme.tab_border = 0x00A3DAD4;
                     theme.custom_accent_color = Some(0x00008272);
                 }
                 TipoAppOffice::Desconhecido => {
-                    theme.active_tab_bg = 0x00EBF1FB;
-                    theme.active_tab_text = 0x00185ABD;
-                    theme.hover_tab_bg = 0x00F0F5FD;
+                    theme.active_tab_bg = 0x00185ABD;
+                    theme.active_tab_text = 0x00FFFFFF;
+                    theme.hover_tab_bg = 0x00D0E2FA;
                     theme.tab_border = 0x00B8D0F0;
                     theme.custom_accent_color = Some(0x00185ABD);
                 }
@@ -1891,15 +2155,15 @@ impl TabManager {
 
         self.config.general.adaptive_theme_by_app = false;
         self.config.theme.name = "Custom Color".to_string();
-        self.config.theme.active_tab_bg = cor_base;
-        self.config.theme.inactive_tab_bg = clarear(cor_base, 26);
-        self.config.theme.hover_tab_bg = clarear(cor_base, 14);
-        self.config.theme.bar_background = escurecer(cor_base, 18);
-        self.config.theme.tab_border = clarear(cor_base, 40);
+        self.config.theme.active_tab_bg = escurecer(cor_base, 35);
+        self.config.theme.inactive_tab_bg = clarear(cor_base, 38);
+        self.config.theme.hover_tab_bg = cor_base;
+        self.config.theme.bar_background = clarear(cor_base, 65);
+        self.config.theme.tab_border = escurecer(cor_base, 15);
         self.config.theme.active_tab_text = 0x00FFFFFF;
         self.config.theme.inactive_tab_text = 0x00FFFFFF;
         self.config.theme.hover_tab_text = 0x00FFFFFF;
-        self.config.theme.custom_accent_color = Some(cor_base);
+        self.config.theme.custom_accent_color = Some(escurecer(cor_base, 35));
 
         if let Err(error) = crate::persistence::save_effective_config(&self.config) {
             log_debug(&format!(
@@ -1915,6 +2179,21 @@ impl TabManager {
         }
     }
 
+    /// Retorna o HWND do TabControl associado à janela do Office, se existir.
+    fn obter_tab_hwnd(&self, hwnd: HWND) -> Option<HWND> {
+        self.estados
+            .get(&(hwnd.0 as isize))
+            .and_then(|e| e.tab_control.as_ref().map(|t| t.hwnd))
+    }
+
+    /// Retorna todos os HWNDs de TabControl ativos para pintura imediata fora do lock.
+    fn listar_tabs_hwnds(&self) -> Vec<HWND> {
+        self.estados
+            .values()
+            .filter_map(|e| e.tab_control.as_ref().map(|t| t.hwnd))
+            .collect()
+    }
+
     /// Trata a destruição de uma janela no Modo de Janela Única.
     pub fn processar_destroy(&mut self, hwnd: HWND) {
         unsafe {
@@ -1922,9 +2201,39 @@ impl TabManager {
         }
         // Modo instância independente: remover apenas o estado da janela destruída
         // Cada janela XLMAIN/OpusApp é independente
-        if let Some(estado) = self.estados.remove(&(hwnd.0 as isize)) {
-            if let Some(mut tab) = estado.tab_control {
-                tab.destroy();
+        if let Some(estado) = self.estados.remove(&(hwnd.0 as isize))
+            && let Some(mut tab) = estado.tab_control
+        {
+            tab.destroy();
+        }
+        self.tab_colors.remove(&(hwnd.0 as isize));
+        self.ordem_global.retain(|&h| h != hwnd);
+
+        // Se todas as janelas restantes estiverem ocultas (Modo Janela Única), exibe a próxima
+        let alguma_visivel = self.estados.keys().any(|&raw| unsafe {
+            let h = HWND(raw as *mut _);
+            IsWindow(h).as_bool() && IsWindowVisible(h).as_bool()
+        });
+        if !alguma_visivel
+            && let Some(&raw_prox) = self.estados.keys().next()
+        {
+            let h_prox = HWND(raw_prox as *mut _);
+            unsafe {
+                if IsWindow(h_prox).as_bool() {
+                    let _ = ShowWindow(h_prox, SW_SHOW);
+                    let _ = BringWindowToTop(h_prox);
+                    let _ = SetForegroundWindow(h_prox);
+                }
+            }
+        }
+        for &raw_rest in self.estados.keys() {
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(raw_rest as *mut _),
+                    WM_OFFICETAB_RECARREGAR,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         }
 
@@ -1980,10 +2289,16 @@ impl TabManager {
                     let dpi_scale = |px: i32| -> i32 {
                         crate::tab_control::calcular_altura_por_dpi(hwnd_tab, px)
                     };
-                    let close_size = dpi_scale(20);
-                    let close_margin = dpi_scale(8);
-                    let close_x = rc_tab.right - close_size - close_margin;
-                    let close_y = rc_tab.top + (rc_tab.bottom - rc_tab.top - close_size) / 2;
+                    let mut rc_bar = RECT::default();
+                    let _ = unsafe { GetClientRect(hwnd_tab, &mut rc_bar) };
+                    let margin_v = dpi_scale(3).max(2);
+                    let margin_h = dpi_scale(3).max(2);
+                    let pill_top = rc_tab.top.max(rc_bar.top) + margin_v;
+                    let pill_bottom = (rc_tab.bottom.min(rc_bar.bottom) - margin_v).max(pill_top + 12);
+                    let close_size = dpi_scale(16);
+                    let close_margin = dpi_scale(6);
+                    let close_x = (rc_tab.right - margin_h) - close_size - close_margin;
+                    let close_y = pill_top + (pill_bottom - pill_top - close_size) / 2;
                     let hover_margin = dpi_scale(4);
 
                     if x >= close_x - hover_margin
@@ -1992,14 +2307,18 @@ impl TabManager {
                         && y <= close_y + close_size + hover_margin
                     {
                         let doc_fechar = estado.doc_hwnds[tab_idx as usize];
+                        let hwnd_pai = estado.hwnd;
                         log_debug(&format!(
-                            "tratar_lbutton_up: fechando documento da aba {} HWND=0x{:X}",
+                            "tratar_lbutton_up: agendando fechamento da aba {} HWND=0x{:X}",
                             tab_idx, doc_fechar.0 as usize
                         ));
-                        // Modo instância independente: fechar apenas a janela do documento,
-                        // não a janela principal da barra
                         unsafe {
-                            let _ = PostMessageW(doc_fechar, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(
+                                hwnd_pai,
+                                WM_OFFICETAB_FECHAR_DOC,
+                                WPARAM(doc_fechar.0 as usize),
+                                LPARAM(0),
+                            );
                         }
                         return true;
                     }
@@ -2020,12 +2339,18 @@ impl TabManager {
                     let total_docs = estado.doc_hwnds.len();
                     if tab_idx >= 0 && (tab_idx as usize) < total_docs {
                         let doc_fechar = estado.doc_hwnds[tab_idx as usize];
+                        let hwnd_pai = estado.hwnd;
                         log_debug(&format!(
-                            "tratar_mbutton_up: fechando documento da aba {} HWND=0x{:X}",
+                            "tratar_mbutton_up: agendando fechamento da aba {} HWND=0x{:X}",
                             tab_idx, doc_fechar.0 as usize
                         ));
                         unsafe {
-                            let _ = PostMessageW(doc_fechar, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(
+                                hwnd_pai,
+                                WM_OFFICETAB_FECHAR_DOC,
+                                WPARAM(doc_fechar.0 as usize),
+                                LPARAM(0),
+                            );
                         }
                     }
                 }
@@ -2204,7 +2529,12 @@ impl TabManager {
                 hwnd
             };
             unsafe {
-                let _ = PostMessageW(alvo_fechamento, WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    hwnd,
+                    WM_OFFICETAB_FECHAR_DOC,
+                    WPARAM(alvo_fechamento.0 as usize),
+                    LPARAM(0),
+                );
             }
             return true;
         } else if vk == b'T' as usize {
@@ -2252,17 +2582,28 @@ impl TabManager {
         None
     }
 
-    /// Trata o clique com o botão direito do mouse exibindo menu de contexto.
-    pub fn tratar_rbutton_up(&mut self, hwnd_tab: HWND, x: i32, y: i32) {
+    /// Prepara os dados do menu de contexto para clique com o botão direito do mouse.
+    pub(crate) fn preparar_rbutton_up(
+        &self,
+        hwnd_tab: HWND,
+        x: i32,
+        y: i32,
+    ) -> Option<(POINT, ContextMenuInfo)> {
         let mut pt_screen = POINT { x, y };
         unsafe {
             let _ = ClientToScreen(hwnd_tab, &mut pt_screen);
         }
-        self.abrir_menu_contexto(hwnd_tab, pt_screen, Some(POINT { x, y }));
+        self.obter_info_menu_contexto(hwnd_tab, Some(POINT { x, y }))
+            .map(|info| (pt_screen, info))
     }
 
-    /// Trata WM_CONTEXTMENU disparado via coordenadas de tela.
-    pub fn tratar_context_menu(&mut self, hwnd_tab: HWND, screen_x: i32, screen_y: i32) {
+    /// Prepara os dados do menu de contexto para WM_CONTEXTMENU via coordenadas de tela.
+    pub(crate) fn preparar_context_menu(
+        &self,
+        hwnd_tab: HWND,
+        screen_x: i32,
+        screen_y: i32,
+    ) -> Option<(POINT, ContextMenuInfo)> {
         let pt_screen = POINT {
             x: screen_x,
             y: screen_y,
@@ -2271,27 +2612,54 @@ impl TabManager {
         unsafe {
             let _ = ScreenToClient(hwnd_tab, &mut pt_client);
         }
-        self.abrir_menu_contexto(hwnd_tab, pt_screen, Some(pt_client));
+        self.obter_info_menu_contexto(hwnd_tab, Some(pt_client))
+            .map(|info| (pt_screen, info))
     }
 
-    /// Trata menu de contexto acionado via teclado (tecla Menu ou Shift+F10).
-    pub fn tratar_context_menu_teclado(&mut self, hwnd_tab: HWND) {
+    /// Prepara os dados do menu de contexto acionado via teclado (tecla Menu ou Shift+F10).
+    pub(crate) fn preparar_context_menu_teclado(&self, hwnd_tab: HWND) -> Option<(POINT, ContextMenuInfo)> {
         let mut pt_screen = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut pt_screen);
         }
-        self.abrir_menu_contexto(hwnd_tab, pt_screen, None);
+        self.obter_info_menu_contexto(hwnd_tab, None)
+            .map(|info| (pt_screen, info))
     }
 
-    /// Constrói e exibe o menu de contexto moderno para a aba ou barra de abas.
-    /// O lock global é liberado ANTES de chamar TrackPopupMenu para evitar deadlock
-    /// e permitir que WM_PAINT, WM_TIMER e eventos de janela continuem funcionando.
-    fn abrir_menu_contexto(&mut self, hwnd_tab: HWND, pt_screen: POINT, pt_client: Option<POINT>) {
-        // Extrai os metadados necessários com o lock brevemente
-        let info = self.obter_info_menu_contexto(hwnd_tab, pt_client);
-        if let Some(info) = info {
-            // Solta o lock e exibe o menu fora do lock global
-            exibir_menu_contexto_sem_lock(hwnd_tab, pt_screen, info);
+    /// Reordena uma aba em `ordem_global` via arrastar e largar e sincroniza todas as janelas.
+    pub fn reordenar_aba(&mut self, de_idx: i32, para_idx: i32) -> bool {
+        if de_idx < 0 || para_idx < 0 || de_idx == para_idx {
+            return false;
+        }
+        let de = de_idx as usize;
+        let para = para_idx as usize;
+        if de >= self.ordem_global.len() || para >= self.ordem_global.len() {
+            return false;
+        }
+        let item = self.ordem_global.remove(de);
+        self.ordem_global.insert(para, item);
+
+        let hwnds: Vec<HWND> = self.estados.keys().map(|&r| HWND(r as *mut _)).collect();
+        for h in hwnds {
+            let _ = self.sincronizar_janela(h);
+        }
+        true
+    }
+
+    /// Define ou limpa a etiqueta colorida individual de uma aba de documento.
+    pub fn definir_etiqueta_cor_aba(&mut self, doc_hwnd: HWND, cor: Option<u32>) {
+        match cor {
+            Some(c) => {
+                self.tab_colors.insert(doc_hwnd.0 as isize, c);
+            }
+            None => {
+                self.tab_colors.remove(&(doc_hwnd.0 as isize));
+            }
+        }
+        for estado in self.estados.values() {
+            if let Some(ref tab) = estado.tab_control {
+                tab.repaint();
+            }
         }
     }
 }
@@ -2371,6 +2739,12 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
                 IDM_COR_VERMELHA,
                 w!("Cor da Aba: &Vermelha (fonte branca)"),
             );
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                IDM_LIMPAR_COR_ABA,
+                w!("&Limpar Etiqueta Colorida"),
+            );
         } else {
             // Clicou na área vazia da barra ou na aba "+"
             let _ = AppendMenuW(hmenu, MF_STRING, IDM_NOVA_ABA, w!("&Nova Aba\tCtrl+N"));
@@ -2403,6 +2777,12 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
                 IDM_COR_VERMELHA,
                 w!("Cor da Aba: &Vermelha (fonte branca)"),
             );
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                IDM_LIMPAR_COR_ABA,
+                w!("&Limpar Etiqueta Colorida"),
+            );
         }
 
         let cmd = TrackPopupMenu(
@@ -2426,7 +2806,12 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
             {
                 let doc = info.doc_hwnds[idx as usize];
                 unsafe {
-                    let _ = PostMessageW(doc, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(
+                        info.hwnd_parent,
+                        WM_OFFICETAB_FECHAR_DOC,
+                        WPARAM(doc.0 as usize),
+                        LPARAM(0),
+                    );
                 }
             }
         }
@@ -2438,7 +2823,12 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
                 for &doc in &info.doc_hwnds {
                     if doc != manter {
                         unsafe {
-                            let _ = PostMessageW(doc, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(
+                                info.hwnd_parent,
+                                WM_OFFICETAB_FECHAR_DOC,
+                                WPARAM(doc.0 as usize),
+                                LPARAM(0),
+                            );
                         }
                     }
                 }
@@ -2450,7 +2840,12 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
             {
                 for &doc in info.doc_hwnds.iter().skip((idx as usize) + 1) {
                     unsafe {
-                        let _ = PostMessageW(doc, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        let _ = PostMessageW(
+                            info.hwnd_parent,
+                            WM_OFFICETAB_FECHAR_DOC,
+                            WPARAM(doc.0 as usize),
+                            LPARAM(0),
+                        );
                     }
                 }
             }
@@ -2499,24 +2894,109 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
         IDM_FECHAR_TODAS => {
             for &doc in &info.doc_hwnds {
                 unsafe {
-                    let _ = PostMessageW(doc, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(
+                        info.hwnd_parent,
+                        WM_OFFICETAB_FECHAR_DOC,
+                        WPARAM(doc.0 as usize),
+                        LPARAM(0),
+                    );
                 }
             }
         }
-        IDM_COR_VERDE => aplicar_cor_abas_personalizada_global(0x00107C41),
-        IDM_COR_AZUL => aplicar_cor_abas_personalizada_global(0x002B579A),
-        IDM_COR_ROXA => aplicar_cor_abas_personalizada_global(0x007719AA),
-        IDM_COR_VERMELHA => aplicar_cor_abas_personalizada_global(0x00A4373A),
+        IDM_COR_VERDE | IDM_COR_AZUL | IDM_COR_ROXA | IDM_COR_VERMELHA => {
+            let cor = match cmd_val {
+                IDM_COR_VERDE => 0x00107C41,
+                IDM_COR_AZUL => 0x002B579A,
+                IDM_COR_ROXA => 0x007719AA,
+                _ => 0x00A4373A,
+            };
+            if let Some(idx) = tab_idx
+                && (idx as usize) < total_docs
+            {
+                definir_etiqueta_cor_aba_global(info.doc_hwnds[idx as usize], Some(cor));
+            } else {
+                aplicar_cor_abas_personalizada_global(cor);
+            }
+        }
+        IDM_LIMPAR_COR_ABA => {
+            if let Some(idx) = tab_idx
+                && (idx as usize) < total_docs
+            {
+                definir_etiqueta_cor_aba_global(info.doc_hwnds[idx as usize], None);
+            }
+        }
         _ => {}
     }
 }
 
-fn aplicar_cor_abas_personalizada_global(cor_base: u32) {
-    if let Ok(mut guard) = GLOBAL_TAB_MANAGER.lock()
-        && let Some(ref mut manager) = *guard
-    {
-        manager.aplicar_cor_abas_personalizada(cor_base);
+/// Força pintura síncrona imediata dos TabControls SEMPRE FORA do lock global,
+/// garantindo que `WM_PAINT` adquira `GLOBAL_TAB_MANAGER` sem falha (zero barra branca).
+fn forcar_pintura_abas_fora_lock(tabs: &[HWND]) {
+    unsafe {
+        for &tab_hwnd in tabs {
+            if !tab_hwnd.is_invalid()
+                && IsWindow(tab_hwnd).as_bool()
+                && IsWindowVisible(tab_hwnd).as_bool()
+            {
+                let _ = InvalidateRect(tab_hwnd, None, false);
+                let _ = UpdateWindow(tab_hwnd);
+            }
+        }
     }
+}
+
+fn aplicar_cor_abas_personalizada_global(cor_base: u32) {
+    let tabs = {
+        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.lock()
+            && let Some(ref mut manager) = *guard
+        {
+            manager.aplicar_cor_abas_personalizada(cor_base);
+            manager.listar_tabs_hwnds()
+        } else {
+            Vec::new()
+        }
+    };
+    forcar_pintura_abas_fora_lock(&tabs);
+}
+
+fn definir_etiqueta_cor_aba_global(doc_hwnd: HWND, cor: Option<u32>) {
+    let tabs = {
+        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.lock()
+            && let Some(ref mut manager) = *guard
+        {
+            manager.definir_etiqueta_cor_aba(doc_hwnd, cor);
+            manager.listar_tabs_hwnds()
+        } else {
+            Vec::new()
+        }
+    };
+    forcar_pintura_abas_fora_lock(&tabs);
+}
+
+/// Reordena abas via arrastar e largar (chamado pelo TabControl subclassificado).
+pub fn despachar_tab_reordenar(_hwnd_tab: HWND, de_idx: i32, para_idx: i32) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (ok, tabs) = {
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref mut manager) = *guard
+            {
+                let moved = manager.reordenar_aba(de_idx, para_idx);
+                let tabs = if moved {
+                    manager.listar_tabs_hwnds()
+                } else {
+                    Vec::new()
+                };
+                (moved, tabs)
+            } else {
+                (false, Vec::new())
+            }
+        };
+        if ok {
+            forcar_pintura_abas_fora_lock(&tabs);
+        }
+        ok
+    }))
+    .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -2550,14 +3030,24 @@ unsafe extern "system" fn timer_ui_callback(_hwnd: HWND, _msg: u32, _id: usize, 
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let janelas = listar_janelas_processo();
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            for (hwnd, _) in janelas {
-                if !manager.esta_monitorado(hwnd) {
-                    let _ = manager.monitor_window(hwnd);
+        let tabs_novos = {
+            let mut novos = Vec::new();
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref mut manager) = *guard
+            {
+                for (hwnd, _) in janelas {
+                    if !manager.esta_monitorado(hwnd) {
+                        let _ = manager.monitor_window(hwnd);
+                        if let Some(tab_h) = manager.obter_tab_hwnd(hwnd) {
+                            novos.push(tab_h);
+                        }
+                    }
                 }
             }
+            novos
+        };
+        if !tabs_novos.is_empty() {
+            forcar_pintura_abas_fora_lock(&tabs_novos);
         }
     }));
 }
@@ -2654,18 +3144,27 @@ fn varrer_janelas_existentes() {
         janelas.len()
     ));
 
-    if let Ok(mut guard) = GLOBAL_TAB_MANAGER.lock()
-        && let Some(ref mut manager) = *guard
-    {
-        for (hwnd, _) in janelas {
-            if !manager.esta_monitorado(hwnd)
-                && let Err(error) = manager.monitor_window(hwnd)
-            {
-                log_debug(&format!(
-                    "Falha ao anexar janela inicial {hwnd:?}: {error:?}"
-                ));
+    let tabs_novos = {
+        let mut novos = Vec::new();
+        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.lock()
+            && let Some(ref mut manager) = *guard
+        {
+            for (hwnd, _) in janelas {
+                if !manager.esta_monitorado(hwnd) {
+                    if let Err(error) = manager.monitor_window(hwnd) {
+                        log_debug(&format!(
+                            "Falha ao anexar janela inicial {hwnd:?}: {error:?}"
+                        ));
+                    } else if let Some(tab_h) = manager.obter_tab_hwnd(hwnd) {
+                        novos.push(tab_h);
+                    }
+                }
             }
         }
+        novos
+    };
+    if !tabs_novos.is_empty() {
+        forcar_pintura_abas_fora_lock(&tabs_novos);
     }
 }
 
@@ -2676,13 +3175,11 @@ pub fn iniciar_thread_monitoramento() {
     }
     let _ = instalar_winevent_hook();
 
-    // Mantém o timer de verificação periódico (1000ms) na thread de UI ativa como rede de proteção,
-    // garantindo que qualquer janela secundária de pasta de trabalho criada assincronamente pelo Excel
-    // seja monitorada e receba a barra de abas mesmo antes de qualquer interação do usuário.
+    // Timer de verificação periódico (250ms) na thread de UI como rede de proteção rápida
     unsafe {
         let mut guard = TIMER_UI_ID.lock().unwrap();
         if guard.is_none() {
-            let tid = SetTimer(HWND::default(), 0, 1000, Some(timer_ui_callback));
+            let tid = SetTimer(HWND::default(), 0, 250, Some(timer_ui_callback));
             if tid != 0 {
                 *guard = Some(tid);
             }
@@ -2708,10 +3205,30 @@ pub fn obter_ou_criar_gerenciador() {
 /// Chamado via WM_TIMER. Blindado com catch_unwind.
 pub fn despachar_timer(hwnd: HWND) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            let _ = manager.sincronizar_janela(hwnd);
+        let tab_novo_visivel = {
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref mut manager) = *guard
+            {
+                let antes_vis = manager
+                    .obter_tab_hwnd(hwnd)
+                    .map(|t| unsafe { IsWindowVisible(t).as_bool() })
+                    .unwrap_or(false);
+                let _ = manager.sincronizar_janela(hwnd);
+                let depois = manager.obter_tab_hwnd(hwnd);
+                let depois_vis = depois
+                    .map(|t| unsafe { IsWindowVisible(t).as_bool() })
+                    .unwrap_or(false);
+                if !antes_vis && depois_vis {
+                    depois
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(tab_h) = tab_novo_visivel {
+            forcar_pintura_abas_fora_lock(&[tab_h]);
         }
     }));
 }
@@ -2719,10 +3236,18 @@ pub fn despachar_timer(hwnd: HWND) {
 /// Chamado via WM_SIZE. Blindado com catch_unwind.
 pub fn despachar_size(hwnd: HWND) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            let _ = manager.sincronizar_janela(hwnd);
+        let tab_opt = {
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref mut manager) = *guard
+            {
+                let _ = manager.sincronizar_janela(hwnd);
+                manager.obter_tab_hwnd(hwnd)
+            } else {
+                None
+            }
+        };
+        if let Some(tab_h) = tab_opt {
+            forcar_pintura_abas_fora_lock(&[tab_h]);
         }
     }));
 }
@@ -2745,14 +3270,17 @@ pub fn despachar_notify(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
 /// é engolido pelo Excel antes da nossa subclasse vê-lo, então o desenho
 /// customizado (×, título à esquerda, cores) nunca rodava. Aqui pintamos
 /// manualmente reaproveitando processar_custom_draw com um NMCUSTOMDRAW sintetizado.
-pub fn despachar_tab_paint(hwnd_tab: HWND, hdc: HDC, rc_paint: RECT) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
+pub fn despachar_tab_paint(hwnd_tab: HWND, hdc: HDC, rc_paint: RECT) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+            && let Some(ref manager) = *guard
         {
             manager.pintar_tab_control(hwnd_tab, hdc, rc_paint);
+            return true;
         }
-    }));
+        false
+    }))
+    .unwrap_or(false)
 }
 
 /// Chamado via WM_DESTROY/WM_NCDESTROY. Blindado com catch_unwind.
@@ -2841,19 +3369,39 @@ pub fn despachar_inicializar(hwnd: HWND) {
                 }
             }
         }
+        let tab_opt = {
+            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref manager) = *guard
+            {
+                manager.obter_tab_hwnd(hwnd)
+            } else {
+                None
+            }
+        };
+        if let Some(tab_h) = tab_opt {
+            forcar_pintura_abas_fora_lock(&[tab_h]);
+        }
     }));
 }
 
 /// Chamado via WM_OFFICETAB_RECARREGAR. Blindado com catch_unwind.
 pub fn despachar_recarregar(hwnd: HWND) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            if let Some(estado) = manager.estados.get_mut(&(hwnd.0 as isize)) {
-                estado.titulos_cache.clear();
+        let tab_opt = {
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref mut manager) = *guard
+            {
+                if let Some(estado) = manager.estados.get_mut(&(hwnd.0 as isize)) {
+                    estado.titulos_cache.clear();
+                }
+                let _ = manager.sincronizar_janela(hwnd);
+                manager.obter_tab_hwnd(hwnd)
+            } else {
+                None
             }
-            let _ = manager.sincronizar_janela(hwnd);
+        };
+        if let Some(tab_h) = tab_opt {
+            forcar_pintura_abas_fora_lock(&[tab_h]);
         }
     }));
 }
@@ -2867,13 +3415,115 @@ pub fn despachar_alternar(hwnd_alvo: HWND, hwnd_origem: HWND) {
             "despachar_alternar: origem=0x{:X} → destino=0x{:X}",
             hwnd_origem.0 as usize, hwnd_alvo.0 as usize
         ));
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            // Garantir que a janela de destino está monitorada antes de alternar
-            let _ = manager.monitor_window(hwnd_alvo);
-            manager.alternar_para_janela(hwnd_origem, hwnd_alvo);
-            let _ = manager.sincronizar_janela(hwnd_alvo);
+        let tab_opt = {
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref mut manager) = *guard
+            {
+                let _ = manager.monitor_window(hwnd_alvo);
+                manager.alternar_para_janela(hwnd_origem, hwnd_alvo);
+                let _ = manager.sincronizar_janela(hwnd_alvo);
+                manager.obter_tab_hwnd(hwnd_alvo)
+            } else {
+                None
+            }
+        };
+        // Pinta imediatamente FORA do lock global -> 0ms de delay, zero barra branca!
+        if let Some(tab_h) = tab_opt {
+            forcar_pintura_abas_fora_lock(&[tab_h]);
+        }
+    }));
+}
+
+/// Chamado via WM_OFFICETAB_FECHAR_DOC FORA do lock global. Blindado com catch_unwind.
+/// No Excel, fecha exclusivamente a pasta de trabalho via COM `Workbooks(i).Close()`
+/// sem nunca disparar `WM_CLOSE` no `XLMAIN` (que encerraria o processo Excel inteiro).
+pub fn despachar_fechar_doc(hwnd_pai: HWND, doc_fechar: HWND) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // 1. Extrai metadados com lock breve e solta o lock ANTES de invocar COM / fechar
+        let (titulo_alvo, prox_opt, total_docs) = {
+            let mut titulo = String::new();
+            let mut prox = None;
+            let mut total = 0usize;
+            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref manager) = *guard
+            {
+                total = manager.ordem_global.len();
+                if let Some(estado) = manager.estados.get(&(hwnd_pai.0 as isize))
+                    && let Some(idx) = estado.doc_hwnds.iter().position(|&h| h == doc_fechar)
+                    && idx < estado.titulos_cache.len()
+                {
+                    titulo = estado.titulos_cache[idx].clone();
+                }
+                prox = manager
+                    .ordem_global
+                    .iter()
+                    .copied()
+                    .find(|&h| h != doc_fechar && unsafe { IsWindow(h).as_bool() });
+            }
+            if titulo.is_empty() {
+                titulo = limpar_titulo_documento(&extrair_texto_janela(doc_fechar));
+            }
+            (titulo, prox, total)
+        };
+
+        let app_tipo = obter_tipo_app(&extrair_classe_janela(doc_fechar));
+        log_debug(&format!(
+            "despachar_fechar_doc: pai=0x{:X} alvo=0x{:X} titulo='{}' app={:?} total={} prox={:?}",
+            hwnd_pai.0 as usize,
+            doc_fechar.0 as usize,
+            titulo_alvo,
+            app_tipo,
+            total_docs,
+            prox_opt.map(|h| format!("0x{:X}", h.0 as usize))
+        ));
+
+        unsafe {
+            // Para Excel, Word e PowerPoint: tenta fechar exclusivamente o documento via COM
+            // (Workbooks(i).Close / Documents(i).Close / Presentations(i).Close), evitando
+            // que WM_CLOSE no XLMAIN/OpusApp encerre o processo inteiro.
+            if matches!(
+                app_tipo,
+                TipoAppOffice::Excel | TipoAppOffice::Word | TipoAppOffice::PowerPoint
+            ) {
+                if let Some(prox) = prox_opt
+                    && doc_fechar == hwnd_pai
+                {
+                    let _ = ShowWindow(prox, SW_SHOW);
+                    let _ = BringWindowToTop(prox);
+                    let _ = SetForegroundWindow(prox);
+                    let _ = UpdateWindow(prox);
+                }
+
+                let fechou_com = crate::com_addin_simple::fechar_documento_com(&titulo_alvo);
+                if !fechou_com && app_tipo != TipoAppOffice::Excel && total_docs > 1 {
+                    if !IsWindowVisible(doc_fechar).as_bool() && IsWindow(doc_fechar).as_bool() {
+                        let _ = ShowWindow(doc_fechar, SW_SHOW);
+                    }
+                    let _ = PostMessageW(doc_fechar, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+
+                if let Some(prox) = prox_opt
+                    && IsWindow(prox).as_bool()
+                {
+                    let _ = ShowWindow(prox, SW_SHOW);
+                    let _ = BringWindowToTop(prox);
+                    let _ = SetForegroundWindow(prox);
+                    let _ = PostMessageW(prox, WM_OFFICETAB_RECARREGAR, WPARAM(0), LPARAM(0));
+                }
+                return;
+            }
+
+            if let Some(prox) = prox_opt
+                && doc_fechar == hwnd_pai
+            {
+                let _ = ShowWindow(prox, SW_SHOW);
+                let _ = BringWindowToTop(prox);
+                let _ = SetForegroundWindow(prox);
+                let _ = UpdateWindow(prox);
+            } else if !IsWindowVisible(doc_fechar).as_bool() && IsWindow(doc_fechar).as_bool() {
+                let _ = ShowWindow(doc_fechar, SW_SHOW);
+            }
+            let _ = PostMessageW(doc_fechar, WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }));
 }
@@ -2905,10 +3555,17 @@ pub fn despachar_tab_mbutton_up(hwnd_tab: HWND, x: i32, y: i32) {
 /// Chamado quando o botão direito do mouse é clicado sobre o controle de abas (SysTabControl32). Blindado com catch_unwind.
 pub fn despachar_tab_rbutton_up(hwnd_tab: HWND, x: i32, y: i32) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            manager.tratar_rbutton_up(hwnd_tab, x, y);
+        let dados = {
+            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref manager) = *guard
+            {
+                manager.preparar_rbutton_up(hwnd_tab, x, y)
+            } else {
+                None
+            }
+        };
+        if let Some((pt_screen, info)) = dados {
+            exibir_menu_contexto_sem_lock(hwnd_tab, pt_screen, info);
         }
     }));
 }
@@ -2916,10 +3573,17 @@ pub fn despachar_tab_rbutton_up(hwnd_tab: HWND, x: i32, y: i32) {
 /// Chamado quando o menu de contexto é acionado sobre o controle de abas via coordenadas de tela. Blindado com catch_unwind.
 pub fn despachar_tab_context_menu(hwnd_tab: HWND, screen_x: i32, screen_y: i32) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            manager.tratar_context_menu(hwnd_tab, screen_x, screen_y);
+        let dados = {
+            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref manager) = *guard
+            {
+                manager.preparar_context_menu(hwnd_tab, screen_x, screen_y)
+            } else {
+                None
+            }
+        };
+        if let Some((pt_screen, info)) = dados {
+            exibir_menu_contexto_sem_lock(hwnd_tab, pt_screen, info);
         }
     }));
 }
@@ -2927,10 +3591,17 @@ pub fn despachar_tab_context_menu(hwnd_tab: HWND, screen_x: i32, screen_y: i32) 
 /// Chamado quando o menu de contexto é acionado sobre o controle de abas via atalho de teclado. Blindado com catch_unwind.
 pub fn despachar_tab_context_menu_teclado(hwnd_tab: HWND) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
-            && let Some(ref mut manager) = *guard
-        {
-            manager.tratar_context_menu_teclado(hwnd_tab);
+        let dados = {
+            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref manager) = *guard
+            {
+                manager.preparar_context_menu_teclado(hwnd_tab)
+            } else {
+                None
+            }
+        };
+        if let Some((pt_screen, info)) = dados {
+            exibir_menu_contexto_sem_lock(hwnd_tab, pt_screen, info);
         }
     }));
 }
@@ -3209,15 +3880,22 @@ unsafe extern "system" fn enum_proc_processo(hwnd: HWND, lparam: LPARAM) -> BOOL
                         | windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME.0))
                     != 0;
 
-                // Filtrar apenas janelas reais de documentos (com tamanho visível, minimizadas ou ocultadas pelo Modo Janela Única)
                 if ((w > 100 && h > 100)
                     || IsIconic(hwnd).as_bool()
                     || !IsWindowVisible(hwnd).as_bool())
                     && is_document_style
                 {
                     let titulo_limpo = limpar_titulo_documento(&titulo);
-                    let janelas = &mut *(lparam.0 as *mut Vec<(HWND, String)>);
-                    janelas.push((hwnd, titulo_limpo));
+                    let oculta_generica = !IsWindowVisible(hwnd).as_bool()
+                        && !IsIconic(hwnd).as_bool()
+                        && matches!(
+                            titulo_limpo.as_str(),
+                            "Word" | "Excel" | "PowerPoint" | "Access" | "Project" | "Visio" | "Publisher" | "Documento"
+                        );
+                    if !oculta_generica {
+                        let janelas = &mut *(lparam.0 as *mut Vec<(HWND, String)>);
+                        janelas.push((hwnd, titulo_limpo));
+                    }
                 }
             }
         }
@@ -3280,7 +3958,7 @@ mod testes {
         manager.config.general.tab_bar_height = 0;
         manager.config.theme.tab_height = 0;
         // Altura padrão do sistema
-        assert_eq!(manager.obter_altura_barra(HWND::default()), 44);
+        assert_eq!(manager.obter_altura_barra(HWND::default()), 30);
 
         // Modifica altura geral
         manager.config.general.tab_bar_height = 34;
@@ -3350,6 +4028,7 @@ mod testes {
             IDM_COR_AZUL,
             IDM_COR_ROXA,
             IDM_COR_VERMELHA,
+            IDM_LIMPAR_COR_ABA,
         ];
         let mut set = std::collections::HashSet::new();
         for &id in &ids {

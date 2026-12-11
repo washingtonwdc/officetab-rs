@@ -147,6 +147,7 @@ fn procedimento_subclass_interno(
     let wm_recarregar = crate::tab_manager::WM_OFFICETAB_RECARREGAR;
     let wm_novo_doc = crate::tab_manager::WM_OFFICETAB_NOVO_DOC;
     let wm_alternar = crate::tab_manager::WM_OFFICETAB_ALTERNAR;
+    let wm_fechar_doc = crate::tab_manager::WM_OFFICETAB_FECHAR_DOC;
 
     match msg {
         // WM_TIMER: atualização periódica (disparado na thread de UI)
@@ -214,6 +215,14 @@ fn procedimento_subclass_interno(
         m if m == wm_alternar => {
             let hwnd_origem = HWND(wparam.0 as *mut _);
             crate::tab_manager::despachar_alternar(hwnd, hwnd_origem);
+            return LRESULT(0);
+        }
+
+        // WM_OFFICETAB_FECHAR_DOC: fechamento DIFERIDO de documento/aba FORA do lock global.
+        // wParam = HWND bruto da janela do documento a fechar.
+        m if m == wm_fechar_doc => {
+            let doc_fechar = HWND(wparam.0 as *mut _);
+            crate::tab_manager::despachar_fechar_doc(hwnd, doc_fechar);
             return LRESULT(0);
         }
 
