@@ -49,13 +49,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BringWindowToTop, CreatePopupMenu, DestroyMenu, EVENT_OBJECT_CREATE,
     EVENT_OBJECT_SHOW, EnumChildWindows, EnumWindows, FindWindowExW, GWL_STYLE, GetClassNameW,
-    GetClientRect, GetCursorPos, GetDlgItem, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    KillTimer, MF_SEPARATOR, MF_STRING, MoveWindow, PostMessageW, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WINEVENT_OUTOFCONTEXT,
-    WM_CLOSE, WS_CLIPCHILDREN,
+    GetClientRect, GetCursorPos, GetDlgItem, GetParent, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, KillTimer, MF_SEPARATOR, MF_STRING, MoveWindow, PostMessageW, SW_HIDE, SW_MAXIMIZE,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WS_CLIPCHILDREN,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -1320,7 +1319,10 @@ impl TabManager {
                     && tab.get_selected_tab() != pos as i32
                 {
                     let _ = tab.set_selected_tab(pos as i32);
+                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
                     tab.repaint();
+                } else if tab_recem_criado || layout_mudou {
+                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
                 }
             }
 
@@ -3018,6 +3020,32 @@ fn aplicar_regiao_transparente_abas(hwnd_tab: HWND, app_tipo: TipoAppOffice) {
         // Após SetWindowRgn com sucesso, o sistema operacional assume a posse de rgn_total
         if SetWindowRgn(hwnd_tab, rgn_total, true) == 0 {
             let _ = DeleteObject(rgn_total);
+        } else if let Ok(hwnd_pai) = GetParent(hwnd_tab)
+            && !hwnd_pai.is_invalid()
+        {
+            // Invalida a faixa atrás do TabControl no pai para limpar resíduos ao alternar abas
+            let mut rc_win = RECT::default();
+            if GetWindowRect(hwnd_tab, &mut rc_win).is_ok() {
+                let mut pt1 = POINT {
+                    x: rc_win.left,
+                    y: rc_win.top,
+                };
+                let mut pt2 = POINT {
+                    x: rc_win.right,
+                    y: rc_win.bottom,
+                };
+                if ScreenToClient(hwnd_pai, &mut pt1).as_bool()
+                    && ScreenToClient(hwnd_pai, &mut pt2).as_bool()
+                {
+                    let rc_pai = RECT {
+                        left: pt1.x,
+                        top: pt1.y,
+                        right: pt2.x,
+                        bottom: pt2.y,
+                    };
+                    let _ = InvalidateRect(hwnd_pai, Some(&rc_pai), true);
+                }
+            }
         }
     }
 }
@@ -3520,8 +3548,10 @@ pub fn despachar_alternar(hwnd_alvo: HWND, hwnd_origem: HWND) {
                 None
             }
         };
-        // Pinta imediatamente FORA do lock global -> 0ms de delay, zero barra branca!
+        // Pinta imediatamente FORA do lock global e garante região transparente atualizada
         if let Some(tab_h) = tab_opt {
+            let app_tipo = obter_tipo_app(&extrair_classe_janela(hwnd_alvo));
+            aplicar_regiao_transparente_abas(tab_h, app_tipo);
             forcar_pintura_abas_fora_lock(&[tab_h]);
         }
     }));
