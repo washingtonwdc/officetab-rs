@@ -1497,16 +1497,6 @@ impl TabManager {
                 let old_pen = SelectObject(hdc, pen);
                 let old_brush = SelectObject(hdc, brush);
                 match app_tipo {
-                    TipoAppOffice::Excel => {
-                        let slope = dpi_scale(7).min((r.right - r.left) / 4);
-                        let pts = [
-                            POINT { x: r.left, y: r.bottom },
-                            POINT { x: r.left + slope, y: r.top },
-                            POINT { x: r.right - slope, y: r.top },
-                            POINT { x: r.right, y: r.bottom },
-                        ];
-                        let _ = Polygon(hdc, &pts);
-                    }
                     TipoAppOffice::PowerPoint => {
                         let slope = dpi_scale(8).min((r.right - r.left) / 4);
                         let pts = [
@@ -1516,6 +1506,10 @@ impl TabManager {
                             POINT { x: r.right, y: r.bottom },
                         ];
                         let _ = Polygon(hdc, &pts);
+                    }
+                    TipoAppOffice::Excel => {
+                        let radius = dpi_scale(6).max(4);
+                        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
                     }
                     _ => {
                         let radius = dpi_scale(8).max(6);
@@ -1545,19 +1539,25 @@ impl TabManager {
                 // -----------------------------------------------------------
                 // Botão "+" (Novo Documento) compacto no estilo do aplicativo
                 // -----------------------------------------------------------
-                let bg_color = if hot {
-                    theme.hover_tab_bg
+                let (bg_color, plus_border, text_color) = if app_tipo == TipoAppOffice::Excel {
+                    let bg = if hot { 0x002D333B } else { 0x001C2126 };
+                    let fg = if hot { 0x00FFFFFF } else { 0x00EAECEE };
+                    (bg, bg, fg)
                 } else {
-                    theme.inactive_tab_bg
+                    let bg = if hot {
+                        theme.hover_tab_bg
+                    } else {
+                        theme.inactive_tab_bg
+                    };
+                    let bd = if hot { accent_color } else { theme.tab_border };
+                    let fg = if hot {
+                        accent_color
+                    } else {
+                        theme.inactive_tab_text
+                    };
+                    (bg, bd, fg)
                 };
-                let plus_border = if hot { accent_color } else { theme.tab_border };
                 desenhar_forma_aba(draw.hdc, pill_rc, bg_color, plus_border, 1);
-
-                let text_color = if hot {
-                    accent_color
-                } else {
-                    theme.inactive_tab_text
-                };
 
                 let _ = SetBkMode(draw.hdc, TRANSPARENT);
                 let _ = SetTextColor(
@@ -1607,6 +1607,16 @@ impl TabManager {
                             0x00252423,
                         )
                     }
+                } else if app_tipo == TipoAppOffice::Excel {
+                    // Estilo idêntico às abas de planilha nativas do Excel:
+                    // ativa branca com sublinhado verde na base; inativas escuras com divisor '|'
+                    if selected {
+                        (0x00FFFFFF, 0x00D0D7DE, 1, 0x001B1A19)
+                    } else if hot {
+                        (0x002D333B, 0x002D333B, 1, 0x00FFFFFF)
+                    } else {
+                        (0x001C2126, 0x001C2126, 1, 0x00EAECEE)
+                    }
                 } else if selected {
                     (
                         theme.active_tab_bg,
@@ -1627,6 +1637,62 @@ impl TabManager {
 
                 desenhar_forma_aba(draw.hdc, pill_rc, bg_color, border_rgb, border_w);
 
+                // Detalhes nativos das abas de planilha do Excel:
+                // linha verde na base da aba ativa e divisor '|' à direita nas inativas
+                if app_tipo == TipoAppOffice::Excel && cor_etiqueta.is_none() {
+                    if selected {
+                        let line_h = dpi_scale(3).max(2);
+                        let line_pad = dpi_scale(6);
+                        let green_rc = RECT {
+                            left: pill_rc.left + line_pad,
+                            top: pill_rc.bottom - line_h - dpi_scale(2),
+                            right: (pill_rc.right - line_pad).max(pill_rc.left + line_pad + 4),
+                            bottom: pill_rc.bottom - dpi_scale(2),
+                        };
+                        let green_brush =
+                            CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(0x00107C41)));
+                        let pen_g = CreatePen(
+                            PS_SOLID,
+                            1,
+                            COLORREF(crate::theme::Theme::to_colorref(0x00107C41)),
+                        );
+                        let old_pg = SelectObject(draw.hdc, pen_g);
+                        let old_bg = SelectObject(draw.hdc, green_brush);
+                        let _ = RoundRect(
+                            draw.hdc,
+                            green_rc.left,
+                            green_rc.top,
+                            green_rc.right,
+                            green_rc.bottom,
+                            2,
+                            2,
+                        );
+                        let _ = SelectObject(draw.hdc, old_bg);
+                        let _ = SelectObject(draw.hdc, old_pg);
+                        let _ = DeleteObject(green_brush);
+                        let _ = DeleteObject(pen_g);
+                    } else {
+                        let div_pad = dpi_scale(5);
+                        let pen_d = CreatePen(
+                            PS_SOLID,
+                            1,
+                            COLORREF(crate::theme::Theme::to_colorref(0x004E555E)),
+                        );
+                        let old_pd = SelectObject(draw.hdc, pen_d);
+                        let _ = RoundRect(
+                            draw.hdc,
+                            pill_rc.right - 1,
+                            pill_rc.top + div_pad,
+                            pill_rc.right,
+                            pill_rc.bottom - div_pad,
+                            0,
+                            0,
+                        );
+                        let _ = SelectObject(draw.hdc, old_pd);
+                        let _ = DeleteObject(pen_d);
+                    }
+                }
+
                 // Badge/Ícone do aplicativo à esquerda (como W / X / P do Office Tab)
                 let (badge_cor, badge_char) = match app_tipo {
                     TipoAppOffice::Word => (0x00185ABD, b'W' as u16),
@@ -1639,7 +1705,6 @@ impl TabManager {
                     TipoAppOffice::Desconhecido => (0x00185ABD, b'D' as u16),
                 };
                 let slope_offset = match app_tipo {
-                    TipoAppOffice::Excel => dpi_scale(7),
                     TipoAppOffice::PowerPoint => dpi_scale(8),
                     _ => dpi_scale(3),
                 };
@@ -1717,7 +1782,12 @@ impl TabManager {
 
                 let show_close = theme.show_close_button;
                 let close_size = dpi_scale(16);
-                let close_margin = dpi_scale(6) + if matches!(app_tipo, TipoAppOffice::Excel | TipoAppOffice::PowerPoint) { dpi_scale(4) } else { 0 };
+                let close_margin = dpi_scale(6)
+                    + if app_tipo == TipoAppOffice::PowerPoint {
+                        dpi_scale(4)
+                    } else {
+                        0
+                    };
                 let text_left = badge_rc.right + dpi_scale(6);
                 let text_right = if show_close {
                     pill_rc.right - close_size - close_margin - dpi_scale(3)
@@ -2985,16 +3055,6 @@ fn aplicar_regiao_transparente_abas(hwnd_tab: HWND, app_tipo: TipoAppOffice) {
             let right = (item_rc.right - margin_h).max(left + 12);
 
             let rgn_item: HRGN = match app_tipo {
-                TipoAppOffice::Excel => {
-                    let slope = dpi_scale(7).min((right - left) / 4);
-                    let pts = [
-                        POINT { x: left, y: pill_bottom + 1 },
-                        POINT { x: left + slope, y: pill_top },
-                        POINT { x: right - slope + 1, y: pill_top },
-                        POINT { x: right + 1, y: pill_bottom + 1 },
-                    ];
-                    CreatePolygonRgn(&pts, WINDING)
-                }
                 TipoAppOffice::PowerPoint => {
                     let slope = dpi_scale(8).min((right - left) / 4);
                     let pts = [
@@ -3004,6 +3064,10 @@ fn aplicar_regiao_transparente_abas(hwnd_tab: HWND, app_tipo: TipoAppOffice) {
                         POINT { x: right + 1, y: pill_bottom + 1 },
                     ];
                     CreatePolygonRgn(&pts, WINDING)
+                }
+                TipoAppOffice::Excel => {
+                    let radius = dpi_scale(6).max(4);
+                    CreateRoundRectRgn(left, pill_top, right + 1, pill_bottom + 1, radius, radius)
                 }
                 _ => {
                     let radius = dpi_scale(8).max(6);
