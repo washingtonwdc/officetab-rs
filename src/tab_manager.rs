@@ -1522,19 +1522,6 @@ impl TabManager {
                 let _ = DeleteObject(pen);
             };
 
-            let desenhar_oval = |hdc: HDC, r: RECT, bg_rgb: u32, border_rgb: u32, border_w: i32| {
-                let pen = CreatePen(PS_SOLID, border_w, COLORREF(crate::theme::Theme::to_colorref(border_rgb)));
-                let brush = CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(bg_rgb)));
-                let old_pen = SelectObject(hdc, pen);
-                let old_brush = SelectObject(hdc, brush);
-                let ell = (r.bottom - r.top).max(8);
-                let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, ell, ell);
-                let _ = SelectObject(hdc, old_brush);
-                let _ = SelectObject(hdc, old_pen);
-                let _ = DeleteObject(brush);
-                let _ = DeleteObject(pen);
-            };
-
             if is_plus {
                 // -----------------------------------------------------------
                 // Botão "+" (Novo Documento) compacto no estilo do aplicativo
@@ -1867,17 +1854,14 @@ impl TabManager {
                     }
 
                     if x_hover {
-                        let bg_hover_rc = RECT {
-                            left: close_x - 2,
-                            top: close_y - 2,
-                            right: close_x + close_size + 2,
-                            bottom: close_y + close_size + 2,
+                        let hover_color = if text_color == 0x00FFFFFF {
+                            0x00FFFFFF
+                        } else {
+                            0x00000000
                         };
-                        desenhar_oval(draw.hdc, bg_hover_rc, 0x00FDE7E9, 0x00FDE7E9, 1);
-
                         let _ = SetTextColor(
                             draw.hdc,
-                            COLORREF(crate::theme::Theme::to_colorref(0x00C42B1C)),
+                            COLORREF(crate::theme::Theme::to_colorref(hover_color)),
                         );
                     } else {
                         let close_color = if text_color == 0x00FFFFFF {
@@ -2086,18 +2070,56 @@ impl TabManager {
         if let Some(idx) = tab.hit_test(pt.x, pt.y) {
             let total_docs = estado.doc_hwnds.len();
             if idx >= 0 && (idx as usize) < total_docs {
-                let titulo = if (idx as usize) < estado.titulos_cache.len() {
-                    &estado.titulos_cache[idx as usize]
-                } else {
-                    "Documento"
+                // Se o cursor estiver sobre o botão '×', exibe apenas a palavra "Fechar"
+                let mut rc_tab = RECT::default();
+                let mut rc_bar = RECT::default();
+                unsafe {
+                    let _ = SendMessageW(
+                        tab.hwnd,
+                        crate::tab_control::TCM_GETITEMRECT,
+                        WPARAM(idx as usize),
+                        LPARAM(&mut rc_tab as *mut _ as isize),
+                    );
+                    let _ = GetClientRect(tab.hwnd, &mut rc_bar);
+                }
+                let dpi_scale = |px: i32| -> i32 {
+                    crate::tab_control::calcular_altura_por_dpi(tab.hwnd, px)
                 };
+                let app_tipo = obter_tipo_app(&extrair_classe_janela(hwnd));
+                let margin_v = dpi_scale(2).max(2);
+                let margin_h = dpi_scale(2).max(1);
+                let pill_top = rc_bar.top + margin_v;
+                let pill_bottom = (rc_bar.bottom - margin_v).max(pill_top + 12);
+                let close_size = dpi_scale(16);
+                let close_margin = dpi_scale(6)
+                    + if app_tipo == TipoAppOffice::PowerPoint {
+                        dpi_scale(4)
+                    } else {
+                        0
+                    };
+                let close_x = (rc_tab.right - margin_h) - close_size - close_margin;
+                let close_y = pill_top + (pill_bottom - pill_top - close_size) / 2;
+                let hover_margin = dpi_scale(4);
+                let sobre_fechar = self.config.theme.show_close_button
+                    && pt.x >= close_x - hover_margin
+                    && pt.x <= close_x + close_size + hover_margin
+                    && pt.y >= close_y - hover_margin
+                    && pt.y <= close_y + close_size + hover_margin;
 
-                let tooltip_text =
+                let tooltip_text = if sobre_fechar {
+                    "Fechar".to_string()
+                } else {
+                    let titulo = if (idx as usize) < estado.titulos_cache.len() {
+                        &estado.titulos_cache[idx as usize]
+                    } else {
+                        "Documento"
+                    };
                     if let Some(caminho) = crate::utils::localizar_caminho_documento(titulo) {
                         format!("{}\n{}", titulo, caminho.display())
                     } else {
                         format!("{}\n[Documento Ativo]", titulo)
-                    };
+                    }
+                };
 
                 static TOOLTIP_BUFFER: Mutex<Vec<u16>> = Mutex::new(Vec::new());
                 if let Ok(mut buf) = TOOLTIP_BUFFER.lock() {
@@ -3406,20 +3428,14 @@ unsafe fn amostrar_cor_office(hwnd_pai: HWND, y_base: i32, largura: i32) -> COLO
     if pode_amostrar {
         let mut pts = [
             POINT {
-                x: 4,
-                y: (y_base - 4).max(2),
+                x: if largura > 120 { largura - 24 } else { 16 },
+                y: (y_base - 18).max(8),
             },
             POINT {
-                x: 4,
-                y: (y_base - 12).max(2),
+                x: 16,
+                y: (y_base - 24).max(8),
             },
         ];
-        if largura > 120 {
-            pts[1] = POINT {
-                x: largura - 8,
-                y: (y_base - 4).max(2),
-            };
-        }
         unsafe {
             let hdc_screen = GetDC(HWND::default());
             if !hdc_screen.is_invalid() {
