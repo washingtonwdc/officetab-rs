@@ -790,24 +790,13 @@ impl TabManager {
     }
 
     /// Retorna a altura da barra de abas configurada escalonada pelo DPI da janela especificada.
-    /// No Microsoft Word, aplica acréscimo de 30% na altura vertical das abas.
     pub fn obter_altura_barra(&self, hwnd: HWND) -> i32 {
-        let base_cfg = if self.config.general.tab_bar_height > 0 {
+        let base = if self.config.general.tab_bar_height > 0 {
             self.config.general.tab_bar_height
         } else if self.config.theme.tab_height > 0 {
             self.config.theme.tab_height
         } else {
             ALTURA_BARRA_ABAS
-        };
-        let app_tipo = if !hwnd.is_invalid() {
-            obter_tipo_app(&extrair_classe_janela(hwnd))
-        } else {
-            TipoAppOffice::Desconhecido
-        };
-        let base = if app_tipo == TipoAppOffice::Word {
-            (base_cfg * 13 + 5) / 10
-        } else {
-            base_cfg
         };
         let altura = crate::tab_control::calcular_altura_por_dpi(hwnd, base);
         altura.clamp(20, 120)
