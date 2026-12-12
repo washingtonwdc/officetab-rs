@@ -221,6 +221,9 @@ impl TabControl {
             );
             if !subclass_ok.as_bool() {
                 let error = windows::core::Error::from_win32();
+                if !hfont.is_invalid() {
+                    let _ = DeleteObject(hfont);
+                }
                 let _ = DestroyWindow(hwnd);
                 return Err(error);
             }
@@ -515,11 +518,17 @@ fn procedimento_tab_control_subclass_interno(
             unsafe {
                 let _ = EndPaint(hwnd, &ps);
             }
+            static REPAINT_TICKS: std::sync::atomic::AtomicU8 =
+                std::sync::atomic::AtomicU8::new(0);
             if !pintou {
-                // Lock ocupado no instante do paint: agenda repintura assíncrona imediata
-                unsafe {
-                    let _ = InvalidateRect(hwnd, None, false);
+                // Evita loop infinito de WM_PAINT em 100% CPU se o lock estiver ocupado
+                if REPAINT_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                    unsafe {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
                 }
+            } else {
+                REPAINT_TICKS.store(0, std::sync::atomic::Ordering::Relaxed);
             }
             return LRESULT(0);
         }

@@ -733,12 +733,32 @@ fn set_dword_value(hkey: HKEY, name: &str, value: u32) -> Result<()> {
     }
 }
 
-/// Lê um valor string do registro
+/// Lê um valor string do registro alocando o tamanho exato necessário
 fn get_string_value(hkey: HKEY, name: &str) -> Result<String> {
     unsafe {
         let name_utf16: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut buffer = vec![0u16; 1024];
-        let mut size = (buffer.len() * 2) as u32;
+        let mut size = 0u32;
+
+        let status = RegGetValueW(
+            hkey,
+            PCWSTR::null(),
+            PCWSTR(name_utf16.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        );
+
+        if status != WIN32_ERROR(0) {
+            return Err(registry_error(status));
+        }
+        if size == 0 {
+            return Ok(String::new());
+        }
+
+        let u16_len = (size as usize).div_ceil(2);
+        let mut buffer = vec![0u16; u16_len];
+        let mut read_size = (buffer.len() * 2) as u32;
 
         let status = RegGetValueW(
             hkey,
@@ -747,14 +767,14 @@ fn get_string_value(hkey: HKEY, name: &str) -> Result<String> {
             RRF_RT_REG_SZ,
             None,
             Some(buffer.as_mut_ptr() as *mut _),
-            Some(&mut size),
+            Some(&mut read_size),
         );
 
         if status != WIN32_ERROR(0) {
             return Err(registry_error(status));
         }
 
-        let len = (size as usize / 2).min(buffer.len());
+        let len = (read_size as usize / 2).min(buffer.len());
         buffer.truncate(len);
         Ok(String::from_utf16_lossy(&buffer)
             .trim_end_matches('\0')
@@ -841,6 +861,16 @@ pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
         k_theme,
         "CustomAccentColor",
         t.custom_accent_color.unwrap_or(0xFFFFFFFF),
+    )?;
+    set_dword_value(
+        k_theme,
+        "ActiveTabGradientEnd",
+        t.active_tab_gradient_end.unwrap_or(0xFFFFFFFF),
+    )?;
+    set_dword_value(
+        k_theme,
+        "BarGradientEnd",
+        t.bar_gradient_end.unwrap_or(0xFFFFFFFF),
     )?;
     unsafe {
         let _ = RegCloseKey(k_theme);
@@ -977,6 +1007,12 @@ pub fn load_config() -> OfficeTabConfig {
         }
         if let Ok(v) = get_dword_value(k_theme, "CustomAccentColor") {
             t.custom_accent_color = if v == 0xFFFFFFFF { None } else { Some(v) };
+        }
+        if let Ok(v) = get_dword_value(k_theme, "ActiveTabGradientEnd") {
+            t.active_tab_gradient_end = if v == 0xFFFFFFFF { None } else { Some(v) };
+        }
+        if let Ok(v) = get_dword_value(k_theme, "BarGradientEnd") {
+            t.bar_gradient_end = if v == 0xFFFFFFFF { None } else { Some(v) };
         }
         if let Ok(v) = get_dword_value(k_theme, "TabHeight") {
             t.tab_height = v as i32;

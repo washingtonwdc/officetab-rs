@@ -88,14 +88,14 @@ O OfficeTab-rs é uma implementação *clean-room* em **Rust** que transforma a 
 | Arquivo / Módulo | Linhas | Responsabilidade Técnica |
 | :--- | :--- | :--- |
 | [`src/lib.rs`](../src/lib.rs) | ~220 | Ponto de entrada da DLL (`DllGetClassObject`, `DllCanUnloadNow`, `DllRegisterServer`, `DllUnregisterServer`, `DllInstall`). |
-| [`src/com_addin_simple.rs`](../src/com_addin_simple.rs) | ~750 | Implementação das interfaces COM `IClassFactory` e `IDTExtensibility2` com vtables puras em Rust e automação COM (`criar_documento_com`, `fechar_documento_com`). |
+| [`src/com_addin_simple.rs`](../src/com_addin_simple.rs) | ~1100 | Implementação das interfaces COM `IClassFactory` e `IDTExtensibility2` com vtables puras em Rust, proteção `catch_unwind` e automação COM (`criar_documento_com`, `fechar_documento_com`, `renomear_e_salvar_documento_com`). |
 | [`src/implementation.rs`](../src/implementation.rs) | ~90 | Orquestrador principal da extensão, gerenciando o ciclo de vida inicialização/término. |
-| [`src/tab_manager.rs`](../src/tab_manager.rs) | ~4100 | **Coração do projeto (`TabManager`)**: detecção dos 7 apps, Modo Janela Única, `ordem_global`, etiquetas coloridas por aba, double-buffering GDI, atalhos e menu de contexto fora do lock. |
+| [`src/tab_manager.rs`](../src/tab_manager.rs) | ~4780 | **Coração do projeto (`TabManager`)**: detecção dos 7 apps, Modo Janela Única, `ordem_global`, etiquetas coloridas por aba, sincronização de cor do tema Office (`amostrar_cor_office`), `SetWindowRgn`, double-buffering GDI, renomeação/salvamento de abas, atalhos e menu de contexto fora do lock. |
 | [`src/tab_control.rs`](../src/tab_control.rs) | ~730 | Wrapper de `SysTabControl32`, `WM_ERASEBKGND` bloqueado, `BeginPaint`/`EndPaint`, arrastar e largar (`drag-and-drop`) e medição por DPI. |
 | [`src/subclass.rs`](../src/subclass.rs) | ~265 | Gerenciador de subclassing de janelas usando `ComCtl32.dll` (`SetWindowSubclass`, `DefSubclassProc`) e despacho de mensagens `WM_APP`. |
 | [`src/theme.rs`](../src/theme.rs) | ~980 | Sistema completo de temas e paletas de cores (Presets Light, Dark, Word Blue, Excel Green, etc.) com conversões GDI `COLORREF`. |
-| [`src/persistence.rs`](../src/persistence.rs) | ~1430 | Gerenciador de configurações em `HKCU\Software\OfficeTab` (incluindo `CustomAccentColor`) e exportação/importação JSON portátil. |
-| [`src/registry_simple.rs`](../src/registry_simple.rs) | ~220 | Manipulação das chaves do Registro do Windows para registro COM e ativação nos 7 aplicativos do Office. |
+| [`src/persistence.rs`](../src/persistence.rs) | ~1470 | Gerenciador de configurações em `HKCU\Software\OfficeTab` (incluindo `CustomAccentColor`, `ActiveTabGradientEnd`, `BarGradientEnd` e leitura dinâmica de strings) e exportação/importação JSON portátil. |
+| [`src/registry_simple.rs`](../src/registry_simple.rs) | ~240 | Manipulação RAII das chaves do Registro do Windows (`RegKey`) para registro COM (`CLSID\...\ProgID`) e ativação nos 7 aplicativos do Office. |
 | [`src/license.rs`](../src/license.rs) | ~700 | Módulo experimental de persistência offline de licença (100% local, sem telemetria nem conexões externas). |
 | [`src/utils.rs`](../src/utils.rs) | ~300 | Utilitários Win32, manipulação de texto Unicode UTF-16, Clipboard e cálculo de DPI. |
 | [`src/config_main.rs`](../src/config_main.rs) | ~420 | Interface gráfica nativa do utilitário `officetab-config.exe`. |

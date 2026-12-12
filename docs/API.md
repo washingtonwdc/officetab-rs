@@ -26,7 +26,7 @@ let mut restored = import_config_from_file(std::path::Path::new("config.json"))?
 import_favorites_from_file(&mut restored, std::path::Path::new("favorites.json"))?;
 ```
 
-- `load_effective_config` / `save_effective_config`: priorizam o arquivo JSON portátil ao lado da DLL, se existir; caso contrário, utilizam o Registro do Windows (`HKCU\Software\OfficeTab`, incluindo `CustomAccentColor`).
+- `load_effective_config` / `save_effective_config`: priorizam o arquivo JSON portátil ao lado da DLL, se existir; caso contrário, utilizam o Registro do Windows (`HKCU\Software\OfficeTab`, incluindo `CustomAccentColor`, `ActiveTabGradientEnd` e `BarGradientEnd`).
 - `load_config` / `save_config`: acessam diretamente o Registro.
 - `migrate_config`: valida o esquema JSON e aplica migrações de versão.
 
@@ -47,6 +47,7 @@ O controle de abas renderiza com *double-buffering* em memória (`BitBlt`) e sup
 
 - `criar_documento_com() -> bool`: cria um novo arquivo nativamente via `IDispatch` (`Documents.Add`, `Workbooks.Add`, `Presentations.Add` ou `Projects.Add`).
 - `fechar_documento_com(titulo_alvo: &str) -> bool`: fecha exclusivamente o documento/pasta/apresentação correspondente via `Workbooks(i).Close()`, `Documents(i).Close()` ou `Presentations(i).Close()`, preservando o aplicativo aberto.
+- `renomear_e_salvar_documento_com(titulo_alvo: &str, novo_caminho: &str) -> bool`: salva e renomeia o documento ativo ou selecionado via `SaveAs` nativo do Office, atualizando o título na barra de abas.
 
 ---
 
@@ -63,6 +64,7 @@ O controle de abas renderiza com *double-buffering* em memória (`BitBlt`) e sup
   - `WM_OFFICETAB_NOVO_DOC` (`WM_APP + 0x03`)
   - `WM_OFFICETAB_ALTERNAR` (`WM_APP + 0x04`)
   - `WM_OFFICETAB_FECHAR_DOC` (`WM_APP + 0x05`)
+  - `WM_OFFICETAB_RENOMEAR_ABA` (`WM_APP + 0x06`)
 
 ### Log de Diagnóstico
 `tab_manager::log_debug` só escreve em disco quando a variável de ambiente `OFFICETAB_DEBUG` está definida, evitando I/O síncrono na thread de UI em produção.

@@ -211,9 +211,11 @@ pub fn localizar_caminho_documento(titulo: &str) -> Option<PathBuf> {
 
 /// Abre o Windows Explorer exibindo ou selecionando o caminho especificado.
 pub fn abrir_pasta_no_explorer(caminho: &std::path::Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
     if caminho.is_file() {
+        let caminho_str = caminho.display().to_string().replace('"', "");
         std::process::Command::new("explorer")
-            .arg(format!("/select,\"{}\"", caminho.display()))
+            .raw_arg(format!("/select,\"{}\"", caminho_str))
             .spawn()?;
     } else if caminho.is_dir() {
         std::process::Command::new("explorer")

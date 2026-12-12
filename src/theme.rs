@@ -824,7 +824,7 @@ impl Theme {
     /// Converte uma string hexadecimal (ex: "#0078D7" ou "0078D7") para Color RGB.
     pub fn hex_to_color(hex: &str) -> Option<Color> {
         let s = hex.trim().trim_start_matches('#');
-        if s.len() == 6 {
+        if s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
             u32::from_str_radix(s, 16).ok()
         } else {
             None

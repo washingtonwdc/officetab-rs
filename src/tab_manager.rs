@@ -872,6 +872,9 @@ impl TabManager {
     /// e na barra de tarefas do Windows (Single Window Mode / Single Taskbar Button).
     pub fn alternar_para_janela(&self, hwnd_origem: HWND, hwnd_alvo: HWND) {
         unsafe {
+            if !IsWindow(hwnd_alvo).as_bool() {
+                return;
+            }
             if IsIconic(hwnd_alvo).as_bool() {
                 let _ = ShowWindow(hwnd_alvo, SW_RESTORE);
             }
@@ -1944,19 +1947,33 @@ impl TabManager {
         }
 
         // Prepara buffer offscreen em memória para renderização atômica sem flicker
-        let (target_dc, mem_dc_opt, mem_bmp_opt, old_bmp_opt) = unsafe {
+        let (target_dc, mem_dc_opt, mem_bmp_opt, old_bmp_opt, old_font_opt) = unsafe {
             let mem_dc = CreateCompatibleDC(hdc);
             if !mem_dc.is_invalid() {
                 let mem_bmp = CreateCompatibleBitmap(hdc, largura, altura);
                 if !mem_bmp.is_invalid() {
                     let old_bmp = SelectObject(mem_dc, mem_bmp);
-                    (mem_dc, Some(mem_dc), Some(mem_bmp), Some(old_bmp))
+                    let hfont_res = SendMessageW(
+                        hwnd_tab,
+                        windows::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                    let old_font = if hfont_res.0 != 0 {
+                        Some(SelectObject(
+                            mem_dc,
+                            windows::Win32::Graphics::Gdi::HGDIOBJ(hfont_res.0 as *mut _),
+                        ))
+                    } else {
+                        None
+                    };
+                    (mem_dc, Some(mem_dc), Some(mem_bmp), Some(old_bmp), old_font)
                 } else {
                     let _ = DeleteDC(mem_dc);
-                    (hdc, None, None, None)
+                    (hdc, None, None, None, None)
                 }
             } else {
-                (hdc, None, None, None)
+                (hdc, None, None, None, None)
             }
         };
 
@@ -2030,6 +2047,9 @@ impl TabManager {
         {
             unsafe {
                 let _ = BitBlt(hdc, 0, 0, largura, altura, mem_dc, 0, 0, SRCCOPY);
+                if let Some(old_font) = old_font_opt {
+                    let _ = SelectObject(mem_dc, old_font);
+                }
                 let _ = SelectObject(mem_dc, old_bmp);
                 let _ = DeleteObject(mem_bmp);
                 let _ = DeleteDC(mem_dc);
@@ -2114,28 +2134,24 @@ impl TabManager {
                     }
                 };
 
-                static TOOLTIP_BUFFER: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-                if let Ok(mut buf) = TOOLTIP_BUFFER.lock() {
-                    *buf = tooltip_text
-                        .encode_utf16()
-                        .chain(std::iter::once(0))
-                        .collect();
-                    unsafe {
-                        let p_disp = &mut *(lparam.0 as *mut NMTTDISPINFOW);
-                        p_disp.lpszText = buf.as_mut_ptr();
+                unsafe {
+                    let p_disp = &mut *(lparam.0 as *mut NMTTDISPINFOW);
+                    p_disp.szText.fill(0);
+                    for (i, ch) in tooltip_text.encode_utf16().take(79).enumerate() {
+                        p_disp.szText[i] = ch;
                     }
+                    p_disp.lpszText = p_disp.szText.as_mut_ptr();
                 }
                 return Some(LRESULT(0));
             } else if (idx as usize) == total_docs {
-                static TOOLTIP_NOVO: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-                if let Ok(mut buf) = TOOLTIP_NOVO.lock() {
-                    *buf = "Novo Documento (Ctrl+O / Ctrl+T)\0"
-                        .encode_utf16()
-                        .collect();
-                    unsafe {
-                        let p_disp = &mut *(lparam.0 as *mut NMTTDISPINFOW);
-                        p_disp.lpszText = buf.as_mut_ptr();
+                let novo_txt = "Novo Documento (Ctrl+O / Ctrl+T)";
+                unsafe {
+                    let p_disp = &mut *(lparam.0 as *mut NMTTDISPINFOW);
+                    p_disp.szText.fill(0);
+                    for (i, ch) in novo_txt.encode_utf16().take(79).enumerate() {
+                        p_disp.szText[i] = ch;
                     }
+                    p_disp.lpszText = p_disp.szText.as_mut_ptr();
                 }
                 return Some(LRESULT(0));
             }
@@ -2303,15 +2319,16 @@ impl TabManager {
             IsWindow(h).as_bool() && IsWindowVisible(h).as_bool()
         });
         if !alguma_visivel
-            && let Some(&raw_prox) = self.estados.keys().next()
+            && let Some(&raw_prox) = self
+                .estados
+                .keys()
+                .find(|&&raw| unsafe { IsWindow(HWND(raw as *mut _)).as_bool() })
         {
             let h_prox = HWND(raw_prox as *mut _);
             unsafe {
-                if IsWindow(h_prox).as_bool() {
-                    let _ = ShowWindow(h_prox, SW_SHOW);
-                    let _ = BringWindowToTop(h_prox);
-                    let _ = SetForegroundWindow(h_prox);
-                }
+                let _ = ShowWindow(h_prox, SW_SHOW);
+                let _ = BringWindowToTop(h_prox);
+                let _ = SetForegroundWindow(h_prox);
             }
         }
         for &raw_rest in self.estados.keys() {
@@ -2377,14 +2394,20 @@ impl TabManager {
                     let dpi_scale = |px: i32| -> i32 {
                         crate::tab_control::calcular_altura_por_dpi(hwnd_tab, px)
                     };
+                    let app_tipo = obter_tipo_app(&extrair_classe_janela(estado.hwnd));
                     let mut rc_bar = RECT::default();
                     let _ = unsafe { GetClientRect(hwnd_tab, &mut rc_bar) };
-                    let margin_v = dpi_scale(3).max(2);
-                    let margin_h = dpi_scale(3).max(2);
+                    let margin_v = dpi_scale(2).max(2);
+                    let margin_h = dpi_scale(2).max(1);
                     let pill_top = rc_bar.top + margin_v;
                     let pill_bottom = (rc_bar.bottom - margin_v).max(pill_top + 12);
                     let close_size = dpi_scale(16);
-                    let close_margin = dpi_scale(6);
+                    let close_margin = dpi_scale(6)
+                        + if app_tipo == TipoAppOffice::PowerPoint {
+                            dpi_scale(4)
+                        } else {
+                            0
+                        };
                     let close_x = (rc_tab.right - margin_h) - close_size - close_margin;
                     let close_y = pill_top + (pill_bottom - pill_top - close_size) / 2;
                     let hover_margin = dpi_scale(4);
@@ -2459,12 +2482,18 @@ impl TabManager {
                 if let Some(tab_idx) = tab.hit_test(x, y) {
                     if tab_idx >= 0 && (tab_idx as usize) < total_docs {
                         let doc_fechar = estado.doc_hwnds[tab_idx as usize];
+                        let hwnd_pai = estado.hwnd;
                         log_debug(&format!(
-                            "tratar_lbutton_dblclk: fechando documento da aba {} HWND=0x{:X}",
+                            "tratar_lbutton_dblclk: agendando fechamento da aba {} HWND=0x{:X}",
                             tab_idx, doc_fechar.0 as usize
                         ));
                         unsafe {
-                            let _ = PostMessageW(doc_fechar, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(
+                                hwnd_pai,
+                                WM_OFFICETAB_FECHAR_DOC,
+                                WPARAM(doc_fechar.0 as usize),
+                                LPARAM(0),
+                            );
                         }
                     } else if (tab_idx as usize) == total_docs {
                         log_debug("tratar_lbutton_dblclk: novo doc via clique duplo no '+'");

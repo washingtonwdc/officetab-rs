@@ -3,7 +3,7 @@
 ; ==============================================================================
 
 #define MyAppName "Office Tab Pro (Rust)"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.3.0"
 #define MyAppPublisher "Washington / Open Source Community"
 #define MyAppURL "https://github.com/washingtonwdc/officetab-rs"
 #define MyAppExeName "officetab-config.exe"
@@ -23,7 +23,7 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 LicenseFile=LICENSE
 OutputDir=dist
-OutputBaseFilename=OfficeTab-rs-Setup-v0.1.0
+OutputBaseFilename=OfficeTab-rs-Setup-v{#MyAppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

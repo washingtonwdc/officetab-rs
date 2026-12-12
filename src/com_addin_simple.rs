@@ -43,32 +43,35 @@ pub fn salvar_application_dispatch(raw_ptr: *mut c_void) {
     if raw_ptr.is_null() {
         return;
     }
-    unsafe {
+    let old_opt = unsafe {
         let unk = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<*mut c_void, IUnknown>(
             &raw_ptr,
         ));
         let cloned = (*unk).clone();
         let raw = cloned.into_raw();
         if let Ok(mut guard) = OFFICE_APP_DISPATCH.lock() {
-            // Libera referência anterior caso OnConnection seja chamado novamente
-            if let Some(old_ptr) = guard.replace(raw as usize) {
-                let _ = IUnknown::from_raw(old_ptr as *mut c_void);
-            }
+            guard.replace(raw as usize)
         } else {
             let _ = IUnknown::from_raw(raw);
             return;
         }
-        crate::tab_manager::log_debug(&format!(
-            "salvar_application_dispatch: salvo com sucesso ptr=0x{:X}",
-            raw as usize
-        ));
+    };
+    // Libera referência antiga FORA do lock para evitar deadlock por reentrância COM
+    if let Some(old_ptr) = old_opt {
+        unsafe {
+            let _ = IUnknown::from_raw(old_ptr as *mut c_void);
+        }
     }
+    crate::tab_manager::log_debug("salvar_application_dispatch: salvo com sucesso");
 }
 
 pub fn liberar_application_dispatch() {
-    if let Ok(mut guard) = OFFICE_APP_DISPATCH.lock()
-        && let Some(ptr_val) = guard.take()
-    {
+    let ptr_opt = if let Ok(mut guard) = OFFICE_APP_DISPATCH.lock() {
+        guard.take()
+    } else {
+        None
+    };
+    if let Some(ptr_val) = ptr_opt {
         unsafe {
             let _ = IUnknown::from_raw(ptr_val as *mut c_void);
             crate::tab_manager::log_debug("liberar_application_dispatch: liberado com sucesso");
@@ -76,24 +79,32 @@ pub fn liberar_application_dispatch() {
     }
 }
 
+/// Obtém uma instância `IDispatch` com referência própria (`AddRef`) enquanto o lock está ativo,
+/// evitando use-after-free caso `liberar_application_dispatch` execute concorrentemente.
+fn obter_app_dispatch() -> Option<IDispatch> {
+    let guard = OFFICE_APP_DISPATCH.lock().ok()?;
+    let raw_ptr = (*guard)? as *mut c_void;
+    if raw_ptr.is_null() {
+        return None;
+    }
+    unsafe {
+        let disp = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<*mut c_void, IDispatch>(
+            &raw_ptr,
+        ));
+        Some((*disp).clone())
+    }
+}
+
 pub fn criar_documento_com() -> bool {
-    let guard = match OFFICE_APP_DISPATCH.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    let raw_ptr = match *guard {
-        Some(p) => p as *mut c_void,
+    let app = match obter_app_dispatch() {
+        Some(a) => a,
         None => {
             crate::tab_manager::log_debug("criar_documento_com: OFFICE_APP_DISPATCH é None");
             return false;
         }
     };
-    drop(guard);
 
     unsafe {
-        let app = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<*mut c_void, IDispatch>(
-            &raw_ptr,
-        ));
 
         // Nomes das coleções de documentos nos principais apps Office:
         // Word -> "Documents"
@@ -229,18 +240,13 @@ fn normalizar_nome_workbook(nome: &str) -> String {
 /// via COM (`Workbooks(i).Close()`, `Documents(i).Close()`, `Presentations(i).Close()`),
 /// sem nunca encerrar o processo inteiro do aplicativo Office.
 pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
-    let guard = match OFFICE_APP_DISPATCH.lock() {
-        Ok(g) => g,
-        Err(_) => return false,
-    };
-    let raw_ptr = match *guard {
-        Some(p) => p as *mut c_void,
+    let app = match obter_app_dispatch() {
+        Some(a) => a,
         None => {
             crate::tab_manager::log_debug("fechar_documento_com: OFFICE_APP_DISPATCH é None");
             return false;
         }
     };
-    drop(guard);
 
     #[repr(C)]
     union VariantData {
@@ -261,9 +267,6 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
     }
 
     unsafe {
-        let app = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<*mut c_void, IDispatch>(
-            &raw_ptr,
-        ));
 
         let colecoes = [w!("Workbooks"), w!("Documents"), w!("Presentations")];
         let dp_vazio = DISPPARAMS::default();
@@ -507,14 +510,8 @@ pub fn renomear_e_salvar_documento_com(
         return Err("O novo nome não pode estar vazio.".to_string());
     }
 
-    let guard = OFFICE_APP_DISPATCH
-        .lock()
-        .map_err(|_| "Falha ao acessar COM Dispatch.".to_string())?;
-    let raw_ptr = match *guard {
-        Some(p) => p as *mut c_void,
-        None => return Err("Instância COM do Office indisponível.".to_string()),
-    };
-    drop(guard);
+    let app = obter_app_dispatch()
+        .ok_or_else(|| "Instância COM do Office indisponível.".to_string())?;
 
     #[repr(C)]
     union VariantData {
@@ -535,9 +532,6 @@ pub fn renomear_e_salvar_documento_com(
     }
 
     unsafe {
-        let app = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<*mut c_void, IDispatch>(
-            &raw_ptr,
-        ));
         let colecoes = [
             (w!("Workbooks"), ".xlsx", w!("SaveAs")),
             (w!("Documents"), ".docx", w!("SaveAs2")),
@@ -759,6 +753,8 @@ pub fn renomear_e_salvar_documento_com(
                         (*raw_arg).vt = VT_BSTR.0;
                         (*raw_arg).data.bstr = bstr.as_ptr();
                     }
+                    // Transfere a propriedade do BSTR para `arg_path` (evita double-free de SysFreeString)
+                    std::mem::forget(bstr);
                     let dp_save = DISPPARAMS {
                         rgvarg: &mut arg_path as *mut VARIANT,
                         cArgs: 1,
@@ -964,19 +960,18 @@ unsafe extern "system" fn addin_on_connection(
     _add_in_inst: *mut c_void,
     _custom: *mut *mut c_void,
 ) -> HRESULT {
-    crate::tab_manager::log_debug(&format!("addin_on_connection: mode={}", connect_mode));
-    salvar_application_dispatch(application);
-    let instance = unsafe { &*(this as *const AddinInstance) };
-    let app = crate::implementation::OfficeTab::new();
-    // initialize() inicia a thread de monitoramento REA — ela fará o PostMessage
-    // para a thread de UI, que criará os TabControls com segurança de thread.
-    // NÃO chamamos attach_to_active_office aqui pois estaria na thread COM,
-    // não na thread de UI do Word.
-    let _ = app.initialize();
-    if let Ok(mut lock) = instance.instancia.lock() {
-        *lock = Some(app);
-    }
-    S_OK
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::tab_manager::log_debug(&format!("addin_on_connection: mode={}", connect_mode));
+        salvar_application_dispatch(application);
+        let instance = unsafe { &*(this as *const AddinInstance) };
+        let app = crate::implementation::OfficeTab::new();
+        let _ = app.initialize();
+        if let Ok(mut lock) = instance.instancia.lock() {
+            *lock = Some(app);
+        }
+        S_OK
+    }))
+    .unwrap_or(HRESULT(0x80004005u32 as i32))
 }
 
 unsafe extern "system" fn addin_on_disconnection(
@@ -984,18 +979,21 @@ unsafe extern "system" fn addin_on_disconnection(
     _remove_mode: i32,
     _custom: *mut *mut c_void,
 ) -> HRESULT {
-    crate::tab_manager::log_debug(&format!(
-        "addin_on_disconnection: remove_mode={}",
-        _remove_mode
-    ));
-    liberar_application_dispatch();
-    let instance = unsafe { &*(this as *const AddinInstance) };
-    if let Ok(mut lock) = instance.instancia.lock()
-        && let Some(app) = lock.take()
-    {
-        app.shutdown();
-    }
-    S_OK
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::tab_manager::log_debug(&format!(
+            "addin_on_disconnection: remove_mode={}",
+            _remove_mode
+        ));
+        liberar_application_dispatch();
+        let instance = unsafe { &*(this as *const AddinInstance) };
+        if let Ok(mut lock) = instance.instancia.lock()
+            && let Some(app) = lock.take()
+        {
+            app.shutdown();
+        }
+        S_OK
+    }))
+    .unwrap_or(HRESULT(0x80004005u32 as i32))
 }
 
 unsafe extern "system" fn addin_on_add_ins_update(
@@ -1009,25 +1007,28 @@ unsafe extern "system" fn addin_on_startup_complete(
     _this: *mut c_void,
     _custom: *mut *mut c_void,
 ) -> HRESULT {
-    // OnStartupComplete é chamado na thread COM, não na thread de UI do Word.
-    // A thread de monitoramento REA já iniciou em OnConnection e fará
-    // os PostMessages para a thread de UI automaticamente.
-    crate::tab_manager::log_debug("addin_on_startup_complete: OK (monitoramento REA ativo)");
-    S_OK
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::tab_manager::log_debug("addin_on_startup_complete: OK (monitoramento REA ativo)");
+        S_OK
+    }))
+    .unwrap_or(HRESULT(0x80004005u32 as i32))
 }
 
 unsafe extern "system" fn addin_on_begin_shutdown(
     this: *mut c_void,
     _custom: *mut *mut c_void,
 ) -> HRESULT {
-    crate::tab_manager::log_debug("addin_on_begin_shutdown");
-    let instance = unsafe { &*(this as *const AddinInstance) };
-    if let Ok(mut lock) = instance.instancia.lock()
-        && let Some(app) = lock.take()
-    {
-        app.shutdown();
-    }
-    S_OK
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::tab_manager::log_debug("addin_on_begin_shutdown");
+        let instance = unsafe { &*(this as *const AddinInstance) };
+        if let Ok(mut lock) = instance.instancia.lock()
+            && let Some(app) = lock.take()
+        {
+            app.shutdown();
+        }
+        S_OK
+    }))
+    .unwrap_or(HRESULT(0x80004005u32 as i32))
 }
 
 static ADDIN_VTBL: IDTExtensibility2_Vtbl = IDTExtensibility2_Vtbl {

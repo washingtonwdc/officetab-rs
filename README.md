@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/Feito_com-Rust_2024-orange.svg)](https://www.rust-lang.org/)
 [![Plataforma](https://img.shields.io/badge/Plataforma-Windows_10_%7C_11_(x64)-lightgrey.svg)](https://www.microsoft.com/windows)
 [![Microsoft Office](https://img.shields.io/badge/Office-2016_%7C_2019_%7C_2021_%7C_365-green.svg)](https://www.office.com/)
-[![Versão](https://img.shields.io/badge/Vers%C3%A3o-0.2.5-brightgreen.svg)](Cargo.toml)
+[![Versão](https://img.shields.io/badge/Vers%C3%A3o-0.3.0-brightgreen.svg)](Cargo.toml)
 
 ---
 
@@ -39,7 +39,8 @@ O **OfficeTab-rs** é um suplemento COM (*in-process DLL*) escrito 100% em **Rus
 
 ### 🌐 Fluxo de Trabalho ao Estilo Navegador
 - **Alternância em 1 Clique:** troca imediata com pintura forçada fora do lock global (zero atraso e zero tela branca).
-- **Fechamento Seguro Nativo via COM:** ao fechar uma aba pelo botão `×`, clique do meio ou `Ctrl+W`, o add-in invoca `Workbooks(i).Close()`, `Documents(i).Close()` ou `Presentations(i).Close()` diretamente via COM, fechando exclusivamente o arquivo escolhido sem encerrar o aplicativo inteiro.
+- **Fechamento Seguro Nativo via COM:** ao fechar uma aba pelo botão `×` (que exibe tooltip `"Fechar"` ao posicionar o cursor), clique do meio ou `Ctrl+W`, o add-in invoca `Workbooks(i).Close()`, `Documents(i).Close()` ou `Presentations(i).Close()` diretamente via COM, fechando exclusivamente o arquivo escolhido sem encerrar o aplicativo inteiro.
+- **Renomear e Salvar Diretamente na Aba:** use **Renomear e Salvar...** no menu de contexto (ou a opção dedicada de renomeação) para salvar o documento ativo com novo nome nativamente via COM (`SaveAs`), mantendo o foco e a sincronização das abas.
 - **Criação Rápida:** clique no botão `+` ou dê duplo clique na área livre da barra para abrir um novo documento via COM.
 
 ### 📑 Agrupamento Flexível com Arrastar e Largar
@@ -50,8 +51,8 @@ O **OfficeTab-rs** é um suplemento COM (*in-process DLL*) escrito 100% em **Rus
 - **Persistência de Tema e Destaque:** suporta temas claros/escuros, cores personalizadas e gravação de `CustomAccentColor` no Registro do Windows (`HKCU`) ou em arquivo JSON portátil.
 
 ### 🎨 Layout Adaptativo e Zero-Flicker
-- **Identidade Visual por Aplicativo:** badge nativo à esquerda de cada aba (`W`, `X`, `P`, `A`, `J`, `V`, `B`), formato de aba dedicado por produto, aba ativa destacada em tom mais escuro com texto em negrito (`Segoe UI Semibold`) e largura adequada para exibir nomes completos de arquivos.
-- **Double-Buffering GDI:** renderização offscreen em memória (`CreateCompatibleDC` + `BitBlt`) com bloqueio de `WM_ERASEBKGND`, eliminando cintilação branca na inicialização, no redimensionamento e na alternância.
+- **Identidade Visual por Aplicativo:** badge nativo à esquerda de cada aba (`W`, `X`, `P`, `A`, `J`, `V`, `B`), formato de aba dedicado por produto (incluindo estilo nativo de guia de planilha no Excel e largura padronizada também no Word), aba ativa destacada com texto em negrito (`Segoe UI Semibold`) e largura adequada para exibir nomes completos de arquivos.
+- **Fundo Transparente Sincronizado com o Tema do Office:** amostragem automática da cor real da interface do Office (`amostrar_cor_office`) combinada com recorte `SetWindowRgn` e *double-buffering* GDI (`CreateCompatibleDC` + `BitBlt`), eliminando faixas brancas e cintilação na inicialização, no redimensionamento e na alternância.
 - **Detecção Inteligente de Tela Inicial e Backstage:** oculta automaticamente a barra na tela de abertura (*Boa noite / Novo* do Excel sem `EXCEL7`, Start Screen do Word sem `_WwG`), no menu *Arquivo* (Backstage) e no modo apresentação do PowerPoint.
 
 ---
@@ -154,7 +155,7 @@ Com a variável ativa, o suplemento grava eventos de diagnóstico em `officetab.
 officetab-rs/
 ├── src/
 │   ├── lib.rs                 # Exportações COM (DllGetClassObject, DllCanUnloadNow, DllRegisterServer)
-│   ├── com_addin_simple.rs    # ABI binário IDTExtensibility2/IClassFactory e automação COM (Add / Close)
+│   ├── com_addin_simple.rs    # ABI binário IDTExtensibility2/IClassFactory, catch_unwind e automação COM (Add / Close / SaveAs)
 │   ├── tab_manager.rs         # Ciclo de vida Win32, Modo Janela Única, ordem global, etiquetas, double-buffering
 │   ├── tab_control.rs         # Subclassing de SysTabControl32, drag-and-drop, WM_ERASEBKGND e DPI
 │   ├── subclass.rs            # Subclassing de janelas Office e despacho diferido de mensagens WM_APP
@@ -177,6 +178,7 @@ officetab-rs/
 
 ## 📚 Documentação Adicional
 
+- [**Registro de Alterações (`CHANGELOG.md`)**](CHANGELOG.md)
 - [**Referência da API (`docs/API.md`)**](docs/API.md)
 - [**Guia do Desenvolvedor (`docs/DEVELOPER_GUIDE.md`)**](docs/DEVELOPER_GUIDE.md)
 - [**Guia de Instaladores (`GUIA_INSTALADORES.md`)**](GUIA_INSTALADORES.md)

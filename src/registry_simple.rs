@@ -126,48 +126,51 @@ pub fn register_server() -> Result<()> {
         .unwrap_or_else(|_| PathBuf::from("officetab_rs.dll"));
     let dll_path_str = dll_path.to_string_lossy().to_string();
 
-    // 1. Registrar ProgID em HKCU\Software\Classes\OfficeTabs.Connect
-    let k_progid = criar_chave(
+    struct RegKey(HKEY);
+    impl Drop for RegKey {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    // 1. Registrar ProgID em HKCU\Software\Classes\OfficeTabRs.Connect
+    let k_progid = RegKey(criar_chave(
         HKEY_CURRENT_USER,
         &format!("Software\\Classes\\{}", ADDIN_PROG_ID),
-    )?;
-    definir_valor_string(k_progid, None, ADDIN_DESC)?;
-    unsafe {
-        let _ = RegCloseKey(k_progid);
-    }
+    )?);
+    definir_valor_string(k_progid.0, None, ADDIN_DESC)?;
 
-    let k_progid_clsid = criar_chave(
+    let k_progid_clsid = RegKey(criar_chave(
         HKEY_CURRENT_USER,
         &format!("Software\\Classes\\{}\\CLSID", ADDIN_PROG_ID),
-    )?;
-    definir_valor_string(k_progid_clsid, None, ADDIN_CLSID_STR)?;
-    unsafe {
-        let _ = RegCloseKey(k_progid_clsid);
-    }
+    )?);
+    definir_valor_string(k_progid_clsid.0, None, ADDIN_CLSID_STR)?;
 
     // 2. Registrar CLSID em HKCU\Software\Classes\CLSID\{GUID}
-    let k_clsid = criar_chave(
+    let k_clsid = RegKey(criar_chave(
         HKEY_CURRENT_USER,
         &format!("Software\\Classes\\CLSID\\{}", ADDIN_CLSID_STR),
-    )?;
-    definir_valor_string(k_clsid, None, ADDIN_DESC)?;
-    definir_valor_string(k_clsid, Some("ProgID"), ADDIN_PROG_ID)?;
-    unsafe {
-        let _ = RegCloseKey(k_clsid);
-    }
+    )?);
+    definir_valor_string(k_clsid.0, None, ADDIN_DESC)?;
+    definir_valor_string(k_clsid.0, Some("ProgID"), ADDIN_PROG_ID)?;
 
-    let k_inproc = criar_chave(
+    let k_clsid_progid = RegKey(criar_chave(
+        HKEY_CURRENT_USER,
+        &format!("Software\\Classes\\CLSID\\{}\\ProgID", ADDIN_CLSID_STR),
+    )?);
+    definir_valor_string(k_clsid_progid.0, None, ADDIN_PROG_ID)?;
+
+    let k_inproc = RegKey(criar_chave(
         HKEY_CURRENT_USER,
         &format!(
             "Software\\Classes\\CLSID\\{}\\InprocServer32",
             ADDIN_CLSID_STR
         ),
-    )?;
-    definir_valor_string(k_inproc, None, &dll_path_str)?;
-    definir_valor_string(k_inproc, Some("ThreadingModel"), "Apartment")?;
-    unsafe {
-        let _ = RegCloseKey(k_inproc);
-    }
+    )?);
+    definir_valor_string(k_inproc.0, None, &dll_path_str)?;
+    definir_valor_string(k_inproc.0, Some("ThreadingModel"), "Apartment")?;
 
     // 3. Registrar Add-in para todos os 7 aplicativos Office (Word, Excel, PowerPoint, Access, Project, Visio, Publisher)
     for app in OFFICE_APPS {
@@ -175,14 +178,11 @@ pub fn register_server() -> Result<()> {
             "Software\\Microsoft\\Office\\{}\\Addins\\{}",
             app, ADDIN_PROG_ID
         );
-        let k_addin = criar_chave(HKEY_CURRENT_USER, &subkey)?;
-        definir_valor_string(k_addin, Some("FriendlyName"), ADDIN_DESC)?;
-        definir_valor_string(k_addin, Some("Description"), ADDIN_DESC)?;
-        definir_valor_dword(k_addin, "LoadBehavior", LOAD_BEHAVIOR)?;
-        definir_valor_dword(k_addin, "CommandLineSafe", 0)?;
-        unsafe {
-            let _ = RegCloseKey(k_addin);
-        }
+        let k_addin = RegKey(criar_chave(HKEY_CURRENT_USER, &subkey)?);
+        definir_valor_string(k_addin.0, Some("FriendlyName"), ADDIN_DESC)?;
+        definir_valor_string(k_addin.0, Some("Description"), ADDIN_DESC)?;
+        definir_valor_dword(k_addin.0, "LoadBehavior", LOAD_BEHAVIOR)?;
+        definir_valor_dword(k_addin.0, "CommandLineSafe", 0)?;
     }
 
     Ok(())
