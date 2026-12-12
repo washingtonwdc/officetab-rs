@@ -495,6 +495,311 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
     }
 }
 
+/// Renomeia e salva o documento/pasta/apresentação correspondente a `titulo_alvo`
+/// via COM (`SaveAs` / `SaveAs2`), mantendo a pasta atual se já salvo ou usando `pasta_fallback`.
+pub fn renomear_e_salvar_documento_com(
+    titulo_alvo: &str,
+    novo_nome: &str,
+    pasta_fallback: &std::path::Path,
+) -> std::result::Result<String, String> {
+    let nome_limpo = novo_nome.trim();
+    if nome_limpo.is_empty() {
+        return Err("O novo nome não pode estar vazio.".to_string());
+    }
+
+    let guard = OFFICE_APP_DISPATCH
+        .lock()
+        .map_err(|_| "Falha ao acessar COM Dispatch.".to_string())?;
+    let raw_ptr = match *guard {
+        Some(p) => p as *mut c_void,
+        None => return Err("Instância COM do Office indisponível.".to_string()),
+    };
+    drop(guard);
+
+    #[repr(C)]
+    union VariantData {
+        ptr: *mut c_void,
+        bstr: *const u16,
+        i32_val: i32,
+        i16_val: i16,
+    }
+
+    #[repr(C)]
+    struct RawVariant {
+        vt: u16,
+        r1: u16,
+        r2: u16,
+        r3: u16,
+        data: VariantData,
+        extra: usize,
+    }
+
+    unsafe {
+        let app = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<*mut c_void, IDispatch>(
+            &raw_ptr,
+        ));
+        let colecoes = [
+            (w!("Workbooks"), ".xlsx", w!("SaveAs")),
+            (w!("Documents"), ".docx", w!("SaveAs2")),
+            (w!("Presentations"), ".pptx", w!("SaveAs")),
+        ];
+        let dp_vazio = DISPPARAMS::default();
+
+        for (nome_col, ext_padrao, metodo_save) in colecoes {
+            let mut dispid_wbs = 0i32;
+            if app
+                .GetIDsOfNames(&GUID::zeroed(), &nome_col, 1, 0, &mut dispid_wbs)
+                .is_err()
+            {
+                continue;
+            }
+
+            let mut res_wbs = VARIANT::default();
+            if app
+                .Invoke(
+                    dispid_wbs,
+                    &GUID::zeroed(),
+                    0,
+                    DISPATCH_PROPERTYGET,
+                    &dp_vazio,
+                    Some(&mut res_wbs),
+                    None,
+                    None,
+                )
+                .is_err()
+            {
+                let _ = VariantClear(&mut res_wbs);
+                continue;
+            }
+
+            let raw_wbs = &res_wbs as *const VARIANT as *const RawVariant;
+            if (*raw_wbs).vt != VT_DISPATCH.0 || (*raw_wbs).data.ptr.is_null() {
+                let _ = VariantClear(&mut res_wbs);
+                continue;
+            }
+
+            let wbs = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<
+                *mut c_void,
+                IDispatch,
+            >(&(*raw_wbs).data.ptr));
+
+            let mut dispid_count = 0i32;
+            let nome_count = w!("Count");
+            let mut count = 0i32;
+            if wbs
+                .GetIDsOfNames(&GUID::zeroed(), &nome_count, 1, 0, &mut dispid_count)
+                .is_ok()
+            {
+                let mut res_count = VARIANT::default();
+                if wbs
+                    .Invoke(
+                        dispid_count,
+                        &GUID::zeroed(),
+                        0,
+                        DISPATCH_PROPERTYGET,
+                        &dp_vazio,
+                        Some(&mut res_count),
+                        None,
+                        None,
+                    )
+                    .is_ok()
+                {
+                    let rc = &res_count as *const VARIANT as *const RawVariant;
+                    if (*rc).vt == VT_I4.0 {
+                        count = (*rc).data.i32_val;
+                    } else if (*rc).vt == VT_I2.0 {
+                        count = (*rc).data.i16_val as i32;
+                    }
+                }
+                let _ = VariantClear(&mut res_count);
+            }
+
+            if count <= 0 {
+                let _ = VariantClear(&mut res_wbs);
+                return Err("Nenhum documento aberto encontrado.".to_string());
+            }
+
+            let mut dispid_item = 0i32;
+            let nome_item = w!("Item");
+            if wbs
+                .GetIDsOfNames(&GUID::zeroed(), &nome_item, 1, 0, &mut dispid_item)
+                .is_err()
+            {
+                let _ = VariantClear(&mut res_wbs);
+                continue;
+            }
+
+            let alvo_norm = normalizar_nome_workbook(titulo_alvo);
+
+            for idx in 1..=count {
+                let mut arg_idx = VARIANT::default();
+                {
+                    let raw_arg = &mut arg_idx as *mut VARIANT as *mut RawVariant;
+                    (*raw_arg).vt = VT_I4.0;
+                    (*raw_arg).data.i32_val = idx;
+                }
+                let dp_item = DISPPARAMS {
+                    rgvarg: &mut arg_idx as *mut VARIANT,
+                    cArgs: 1,
+                    ..Default::default()
+                };
+
+                let mut res_wb = VARIANT::default();
+                let hr_item = wbs.Invoke(
+                    dispid_item,
+                    &GUID::zeroed(),
+                    0,
+                    DISPATCH_PROPERTYGET | DISPATCH_METHOD,
+                    &dp_item,
+                    Some(&mut res_wb),
+                    None,
+                    None,
+                );
+                let _ = VariantClear(&mut arg_idx);
+
+                if hr_item.is_err() {
+                    let _ = VariantClear(&mut res_wb);
+                    continue;
+                }
+
+                let raw_wb = &res_wb as *const VARIANT as *const RawVariant;
+                if (*raw_wb).vt != VT_DISPATCH.0 || (*raw_wb).data.ptr.is_null() {
+                    let _ = VariantClear(&mut res_wb);
+                    continue;
+                }
+
+                let wb = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<
+                    *mut c_void,
+                    IDispatch,
+                >(&(*raw_wb).data.ptr));
+
+                let read_bstr_prop = |prop: PCWSTR| -> String {
+                    let mut dispid = 0i32;
+                    if wb.GetIDsOfNames(&GUID::zeroed(), &prop, 1, 0, &mut dispid).is_err() {
+                        return String::new();
+                    }
+                    let mut res = VARIANT::default();
+                    let mut out = String::new();
+                    if wb
+                        .Invoke(
+                            dispid,
+                            &GUID::zeroed(),
+                            0,
+                            DISPATCH_PROPERTYGET,
+                            &dp_vazio,
+                            Some(&mut res),
+                            None,
+                            None,
+                        )
+                        .is_ok()
+                    {
+                        let r = &res as *const VARIANT as *const RawVariant;
+                        if (*r).vt == VT_BSTR.0 && !(*r).data.bstr.is_null() {
+                            let ptr = (*r).data.bstr;
+                            let mut len = 0usize;
+                            while *ptr.add(len) != 0 && len < 1024 {
+                                len += 1;
+                            }
+                            out = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                        }
+                    }
+                    let _ = VariantClear(&mut res);
+                    out
+                };
+
+                let wb_name = read_bstr_prop(w!("Name"));
+                let wb_norm = normalizar_nome_workbook(&wb_name);
+                let corresponde = count == 1
+                    || wb_name.eq_ignore_ascii_case(titulo_alvo)
+                    || (!alvo_norm.is_empty() && wb_norm == alvo_norm);
+
+                if !corresponde {
+                    let _ = VariantClear(&mut res_wb);
+                    continue;
+                }
+
+                let wb_path = read_bstr_prop(w!("Path"));
+                let pasta_destino = if !wb_path.trim().is_empty() {
+                    std::path::PathBuf::from(wb_path.trim())
+                } else {
+                    pasta_fallback.to_path_buf()
+                };
+
+                let ext_atual = std::path::Path::new(&wb_name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| format!(".{}", e))
+                    .unwrap_or_else(|| ext_padrao.to_string());
+
+                let arquivo_final = if std::path::Path::new(nome_limpo).extension().is_some() {
+                    nome_limpo.to_string()
+                } else {
+                    format!("{}{}", nome_limpo, ext_atual)
+                };
+                let caminho_final = pasta_destino.join(&arquivo_final);
+                let caminho_str = caminho_final.to_string_lossy().to_string();
+
+                let mut dispid_save = 0i32;
+                let got_save = wb
+                    .GetIDsOfNames(&GUID::zeroed(), &metodo_save, 1, 0, &mut dispid_save)
+                    .is_ok()
+                    || wb
+                        .GetIDsOfNames(&GUID::zeroed(), &w!("SaveAs"), 1, 0, &mut dispid_save)
+                        .is_ok();
+
+                let mut resultado: std::result::Result<String, String> =
+                    Err("Método SaveAs indisponível.".to_string());
+                if got_save {
+                    let utf16: Vec<u16> = caminho_str.encode_utf16().collect();
+                    let bstr = windows::core::BSTR::from_wide(&utf16)
+                        .map_err(|e| format!("Falha ao alocar BSTR: {:?}", e))?;
+                    let mut arg_path = VARIANT::default();
+                    {
+                        let raw_arg = &mut arg_path as *mut VARIANT as *mut RawVariant;
+                        (*raw_arg).vt = VT_BSTR.0;
+                        (*raw_arg).data.bstr = bstr.as_ptr();
+                    }
+                    let dp_save = DISPPARAMS {
+                        rgvarg: &mut arg_path as *mut VARIANT,
+                        cArgs: 1,
+                        ..Default::default()
+                    };
+                    let mut res_save = VARIANT::default();
+                    let hr_save = wb.Invoke(
+                        dispid_save,
+                        &GUID::zeroed(),
+                        0,
+                        DISPATCH_METHOD,
+                        &dp_save,
+                        Some(&mut res_save),
+                        None,
+                        None,
+                    );
+                    let _ = VariantClear(&mut res_save);
+                    if hr_save.is_ok() {
+                        crate::tab_manager::log_debug(&format!(
+                            "renomear_e_salvar_documento_com: salvo em '{}'",
+                            caminho_str
+                        ));
+                        resultado = Ok(caminho_str);
+                    } else {
+                        resultado = Err(format!("Falha ao salvar via COM: {:?}", hr_save));
+                    }
+                }
+
+                let _ = VariantClear(&mut res_wb);
+                let _ = VariantClear(&mut res_wbs);
+                return resultado;
+            }
+
+            let _ = VariantClear(&mut res_wbs);
+            return Err("Documento correspondente não encontrado.".to_string());
+        }
+
+        Err("Aplicativo Office sem coleção COM suportada.".to_string())
+    }
+}
+
 const S_OK: HRESULT = HRESULT(0);
 const E_NOTIMPL: HRESULT = HRESULT(0x80004001u32 as i32);
 const E_NOINTERFACE: HRESULT = HRESULT(0x80004002u32 as i32);

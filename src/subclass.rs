@@ -149,6 +149,7 @@ fn procedimento_subclass_interno(
     let wm_novo_doc = crate::tab_manager::WM_OFFICETAB_NOVO_DOC;
     let wm_alternar = crate::tab_manager::WM_OFFICETAB_ALTERNAR;
     let wm_fechar_doc = crate::tab_manager::WM_OFFICETAB_FECHAR_DOC;
+    let wm_renomear_doc = crate::tab_manager::WM_OFFICETAB_RENOMEAR_DOC;
 
     match msg {
         // WM_TIMER: atualização periódica (disparado na thread de UI)
@@ -231,6 +232,13 @@ fn procedimento_subclass_interno(
         m if m == wm_fechar_doc => {
             let doc_fechar = HWND(wparam.0 as *mut _);
             crate::tab_manager::despachar_fechar_doc(hwnd, doc_fechar);
+            return LRESULT(0);
+        }
+
+        // WM_OFFICETAB_RENOMEAR_DOC: renomeia e salva documento via diálogo Win32 + COM.
+        m if m == wm_renomear_doc => {
+            let doc_alvo = HWND(wparam.0 as *mut _);
+            crate::tab_manager::despachar_renomear_doc(hwnd, doc_alvo);
             return LRESULT(0);
         }
 

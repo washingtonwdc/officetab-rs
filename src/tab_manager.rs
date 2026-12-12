@@ -86,6 +86,9 @@ pub const WM_OFFICETAB_ALTERNAR: u32 = windows::Win32::UI::WindowsAndMessaging::
 /// No Excel, usa COM `Workbooks(i).Close()` para nunca encerrar o processo inteiro.
 pub const WM_OFFICETAB_FECHAR_DOC: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x05;
 
+/// Mensagem customizada: renomeia e salva o documento correspondente fora do lock global.
+pub const WM_OFFICETAB_RENOMEAR_DOC: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x06;
+
 // ---------------------------------------------------------------------------
 // Constantes e utilitários de log
 // ---------------------------------------------------------------------------
@@ -750,6 +753,7 @@ pub const IDM_COR_AZUL: usize = 3009;
 pub const IDM_COR_ROXA: usize = 3010;
 pub const IDM_COR_VERMELHA: usize = 3011;
 pub const IDM_LIMPAR_COR_ABA: usize = 3012;
+pub const IDM_RENOMEAR_ABA: usize = 3013;
 
 /// Dados capturados antes de abrir o menu de contexto (fora do lock de `GLOBAL_TAB_MANAGER`).
 /// Permite construir e exibir o menu SEM segurar o lock global, evitando deadlock com
@@ -2807,6 +2811,7 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
                 w!("&Copiar Caminho do Arquivo"),
             );
             let _ = AppendMenuW(hmenu, MF_STRING, IDM_ABRIR_PASTA, w!("&Abrir Pasta do Arquivo"));
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_RENOMEAR_ABA, w!("&Renomear e Salvar..."));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(hmenu, MF_STRING, IDM_NOVA_ABA, w!("&Nova Aba\tCtrl+N"));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -2992,6 +2997,21 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
                     let _ = PostMessageW(
                         info.hwnd_parent,
                         WM_OFFICETAB_FECHAR_DOC,
+                        WPARAM(doc.0 as usize),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+        IDM_RENOMEAR_ABA => {
+            if let Some(idx) = tab_idx
+                && (idx as usize) < total_docs
+            {
+                let doc = info.doc_hwnds[idx as usize];
+                unsafe {
+                    let _ = PostMessageW(
+                        info.hwnd_parent,
+                        WM_OFFICETAB_RENOMEAR_DOC,
                         WPARAM(doc.0 as usize),
                         LPARAM(0),
                     );
@@ -3850,6 +3870,277 @@ pub fn despachar_fechar_doc(hwnd_pai: HWND, doc_fechar: HWND) {
     }));
 }
 
+/// Exibe uma janela modal nativa Win32 para digitar o novo nome da aba e salvar.
+unsafe fn solicitar_novo_nome_aba(hwnd_pai: HWND, nome_atual: &str) -> Option<String> {
+    use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
+    use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HMENU,
+        MSG, RegisterClassExW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
+        WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU,
+        WS_TABSTOP, WS_VISIBLE,
+    };
+
+    const ID_EDIT_NOME: usize = 4101;
+    const ID_BTN_SALVAR: usize = 4102;
+    const ID_BTN_CANCELAR: usize = 4103;
+    const WM_APP_CONFIRM: u32 = 0x8000 + 0x71;
+    const WM_APP_CANCEL: u32 = 0x8000 + 0x72;
+
+    static CLASSE_REGISTRADA: OnceLock<()> = OnceLock::new();
+    let hinst = windows::Win32::Foundation::HINSTANCE::default();
+    let cls_name = w!("OfficeTabRsRenameDlg");
+
+    unsafe extern "system" fn dlg_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_COMMAND => {
+                let id = wparam.0 & 0xFFFF;
+                if id == ID_BTN_SALVAR || id == 1 {
+                    let _ = unsafe { PostMessageW(hwnd, WM_APP_CONFIRM, WPARAM(0), LPARAM(0)) };
+                    return LRESULT(0);
+                }
+                if id == ID_BTN_CANCELAR || id == 2 {
+                    let _ = unsafe { PostMessageW(hwnd, WM_APP_CANCEL, WPARAM(0), LPARAM(0)) };
+                    return LRESULT(0);
+                }
+            }
+            0x0010 /* WM_CLOSE */ => {
+                let _ = unsafe { PostMessageW(hwnd, WM_APP_CANCEL, WPARAM(0), LPARAM(0)) };
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    CLASSE_REGISTRADA.get_or_init(|| unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(dlg_proc),
+            hInstance: hinst,
+            lpszClassName: cls_name,
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(16 as *mut _), // COLOR_BTNFACE + 1
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+    });
+
+    let dpi = crate::utils::get_dpi_for_window(hwnd_pai).max(96) as i32;
+    let esc = |v: i32| -> i32 { (v * dpi + 48) / 96 };
+    let w_dlg = esc(380);
+    let h_dlg = esc(145);
+
+    let mut rc_pai = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd_pai, &mut rc_pai);
+    }
+    let x_dlg = rc_pai.left + ((rc_pai.right - rc_pai.left - w_dlg) / 2).max(0);
+    let y_dlg = rc_pai.top + ((rc_pai.bottom - rc_pai.top - h_dlg) / 2).max(0);
+
+    let dlg = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0x00000101), // WS_EX_DLGMODALFRAME | WS_EX_TOPMOST
+            cls_name,
+            w!("Renomear e Salvar Aba"),
+            WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_VISIBLE.0),
+            x_dlg,
+            y_dlg,
+            w_dlg,
+            h_dlg,
+            hwnd_pai,
+            HMENU::default(),
+            hinst,
+            None,
+        )
+    }
+    .ok()?;
+
+    let hfont = unsafe { GetStockObject(DEFAULT_GUI_FONT) };
+
+    let lbl = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("Novo nome do arquivo:"),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
+            esc(14),
+            esc(14),
+            esc(340),
+            esc(20),
+            dlg,
+            HMENU::default(),
+            hinst,
+            None,
+        )
+    }
+    .ok();
+
+    let mut nome_utf16: Vec<u16> = nome_atual.encode_utf16().chain(std::iter::once(0)).collect();
+    let edit = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0x00000200), // WS_EX_CLIENTEDGE
+            w!("EDIT"),
+            PCWSTR(nome_utf16.as_mut_ptr()),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | WS_TABSTOP.0 | 0x0080), // ES_AUTOHSCROLL
+            esc(14),
+            esc(38),
+            esc(340),
+            esc(24),
+            dlg,
+            HMENU(ID_EDIT_NOME as *mut _),
+            hinst,
+            None,
+        )
+    }
+    .ok()?;
+
+    let btn_ok = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("BUTTON"),
+            w!("Salvar"),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | 0x0001), // BS_DEFPUSHBUTTON
+            esc(184),
+            esc(76),
+            esc(80),
+            esc(26),
+            dlg,
+            HMENU(ID_BTN_SALVAR as *mut _),
+            hinst,
+            None,
+        )
+    }
+    .ok();
+
+    let btn_cancel = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("BUTTON"),
+            w!("Cancelar"),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0),
+            esc(274),
+            esc(76),
+            esc(80),
+            esc(26),
+            dlg,
+            HMENU(ID_BTN_CANCELAR as *mut _),
+            hinst,
+            None,
+        )
+    }
+    .ok();
+
+    unsafe {
+        if !hfont.is_invalid() {
+            for ctrl in [lbl, Some(edit), btn_ok, btn_cancel].into_iter().flatten() {
+                let _ = SendMessageW(ctrl, WM_SETFONT, WPARAM(hfont.0 as usize), LPARAM(1));
+            }
+        }
+        let _ = EnableWindow(hwnd_pai, false);
+        let _ = SetFocus(edit);
+        let _ = SendMessageW(edit, 0x00B1 /* EM_SETSEL */, WPARAM(0), LPARAM(-1));
+    }
+
+    let mut resultado: Option<String> = None;
+    let mut msg = MSG::default();
+    unsafe {
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            if msg.hwnd == dlg && msg.message == WM_APP_CONFIRM {
+                let len = GetWindowTextW(edit, &mut [0u16; 1]);
+                let _ = len;
+                let mut buf = [0u16; 260];
+                let n = GetWindowTextW(edit, &mut buf);
+                let txt = String::from_utf16_lossy(&buf[..n as usize]).trim().to_string();
+                if !txt.is_empty() {
+                    resultado = Some(txt);
+                }
+                break;
+            }
+            if msg.hwnd == dlg && msg.message == WM_APP_CANCEL {
+                break;
+            }
+            if msg.message == 0x0100 /* WM_KEYDOWN */ {
+                if msg.wParam.0 == 0x0D /* VK_RETURN */ {
+                    let _ = PostMessageW(dlg, WM_APP_CONFIRM, WPARAM(0), LPARAM(0));
+                    continue;
+                }
+                if msg.wParam.0 == 0x1B /* VK_ESCAPE */ {
+                    let _ = PostMessageW(dlg, WM_APP_CANCEL, WPARAM(0), LPARAM(0));
+                    continue;
+                }
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = EnableWindow(hwnd_pai, true);
+        let _ = DestroyWindow(dlg);
+        let _ = SetForegroundWindow(hwnd_pai);
+    }
+
+    resultado
+}
+
+/// Chamado via WM_OFFICETAB_RENOMEAR_DOC FORA do lock global. Blindado com catch_unwind.
+pub fn despachar_renomear_doc(hwnd_pai: HWND, doc_alvo: HWND) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let titulo_atual = {
+            let mut titulo = String::new();
+            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref manager) = *guard
+                && let Some(estado) = manager.estados.get(&(hwnd_pai.0 as isize))
+                && let Some(idx) = estado.doc_hwnds.iter().position(|&h| h == doc_alvo)
+                && idx < estado.titulos_cache.len()
+            {
+                titulo = estado.titulos_cache[idx].clone();
+            }
+            if titulo.is_empty() {
+                titulo = limpar_titulo_documento(&extrair_texto_janela(doc_alvo));
+            }
+            titulo
+        };
+
+        if let Some(novo_nome) = unsafe { solicitar_novo_nome_aba(hwnd_pai, &titulo_atual) } {
+            let pasta_padrao = crate::utils::obter_pasta_documentos_usuario();
+            match crate::com_addin_simple::renomear_e_salvar_documento_com(
+                &titulo_atual,
+                &novo_nome,
+                &pasta_padrao,
+            ) {
+                Ok(_) => unsafe {
+                    let _ = PostMessageW(
+                        hwnd_pai,
+                        WM_OFFICETAB_RECARREGAR,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                },
+                Err(err) => {
+                    log_debug(&format!("despachar_renomear_doc erro: {}", err));
+                    let mut msg_utf16: Vec<u16> =
+                        format!("Não foi possível renomear e salvar:\n{}", err)
+                            .encode_utf16()
+                            .chain(std::iter::once(0))
+                            .collect();
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                            hwnd_pai,
+                            PCWSTR(msg_utf16.as_mut_ptr()),
+                            w!("OfficeTab-rs"),
+                            windows::Win32::UI::WindowsAndMessaging::MB_OK
+                                | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+                        );
+                    }
+                }
+            }
+        }
+    }));
+}
+
 /// Chamado quando o botão esquerdo do mouse é solto sobre o controle de abas (SysTabControl32). Blindado com catch_unwind.
 pub fn despachar_tab_lbutton_up(hwnd_tab: HWND, x: i32, y: i32) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4351,6 +4642,7 @@ mod testes {
             IDM_COR_ROXA,
             IDM_COR_VERMELHA,
             IDM_LIMPAR_COR_ABA,
+            IDM_RENOMEAR_ABA,
         ];
         let mut set = std::collections::HashSet::new();
         for &id in &ids {
