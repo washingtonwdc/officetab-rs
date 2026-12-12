@@ -3473,7 +3473,7 @@ fn pintar_faixa_fundo_pai(hwnd_pai: HWND, hdc_opt: Option<HDC>) {
             let cor_fundo = amostrar_cor_office(hwnd_pai, y_base, largura);
             let rc_faixa = RECT {
                 left: 0,
-                top: y_base,
+                top: (y_base - 4).max(0),
                 right: largura,
                 bottom: y_base + altura_barra,
             };
