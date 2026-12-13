@@ -5,12 +5,15 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, COLORREF, FreeLibrary, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
     DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, Ellipse, EndPaint, FW_BOLD, FW_NORMAL,
-    FW_SEMIBOLD, FillRect, GetDC, GetDeviceCaps, HBRUSH, HDC, HFONT, InvalidateRect, LOGPIXELSX,
+    FW_SEMIBOLD, FillRect, GetDC, GetDeviceCaps, GetMonitorInfoW, HBRUSH, HDC, HFONT,
+    InvalidateRect, LOGPIXELSX, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkMode,
     SetTextColor, TRANSPARENT,
 };
@@ -27,15 +30,16 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
-    CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_NUMBER, GetClientRect,
-    GetDlgItem, GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU,
-    HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
-    LoadCursorW, LoadImageW, MSG, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
-    SW_HIDE, SW_SHOW, SWP_NOZORDER, SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSW,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_NUMBER, EnumWindows,
+    GetClassNameW, GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
+    HICON, HMENU, HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW, IMAGE_ICON, IsDialogMessageW,
+    LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadCursorW, LoadImageW, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+    WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -43,6 +47,7 @@ use officetab_rs::persistence::{
     OfficeTabConfig, export_config_to_file, import_config_from_file, load_effective_config,
     save_effective_config,
 };
+use officetab_rs::tab_manager::{OFFICE_WINDOW_CLASSES, WM_OFFICETAB_RECARREGAR};
 use officetab_rs::theme::{TabOrientation, TabStyle, Theme};
 
 const CLASS_NAME: PCWSTR = w!("OfficeTabRsModernConfigWindow");
@@ -238,6 +243,12 @@ fn rgb_to_colorref(rgb: u32) -> COLORREF {
     COLORREF((b << 16) | (g << 8) | r)
 }
 
+/// Retorna `true` se a cor RGB possuir luminância percebida escura (< 140).
+fn cor_e_escura(rgb: u32) -> bool {
+    let (r, g, b) = Theme::rgb_to_components(rgb);
+    (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 140
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -257,33 +268,62 @@ fn current_palette() -> Palette {
 
 fn enable_dpi_awareness() {
     unsafe {
-        if let Ok(user32) = LoadLibraryW(w!("user32.dll"))
-            && let Some(proc) = GetProcAddress(user32, windows::core::s!("SetProcessDpiAwarenessContext"))
-        {
-            type SetDpiFn = unsafe extern "system" fn(isize) -> i32;
-            let func: SetDpiFn = std::mem::transmute(proc);
-            let _ = func(-4isize);
+        if let Ok(user32) = LoadLibraryW(w!("user32.dll")) {
+            if let Some(proc) =
+                GetProcAddress(user32, windows::core::s!("SetProcessDpiAwarenessContext"))
+            {
+                type SetDpiFn = unsafe extern "system" fn(isize) -> i32;
+                let func: SetDpiFn = std::mem::transmute(proc);
+                let _ = func(-4isize);
+            }
+            let _ = FreeLibrary(user32);
         }
     }
 }
 
 fn apply_dwm_attributes(hwnd: HWND, dark_ui: bool) {
     unsafe {
-        if let Ok(dwmapi) = LoadLibraryW(w!("dwmapi.dll"))
-            && let Some(proc) = GetProcAddress(dwmapi, windows::core::s!("DwmSetWindowAttribute"))
-        {
-            type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> i32;
-            let func: DwmSetAttrFn = std::mem::transmute(proc);
-            let round: u32 = 2; // DWMWCP_ROUND
-            let _ = func(hwnd, 33, (&round as *const u32).cast(), 4);
-            let dark_val: u32 = u32::from(dark_ui);
-            let _ = func(hwnd, 20, (&dark_val as *const u32).cast(), 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
-            let pal = if dark_ui { PALETTE_DARK } else { PALETTE_LIGHT };
-            let cap = rgb_to_colorref(pal.bg_window).0;
-            let _ = func(hwnd, 35, (&cap as *const u32).cast(), 4);
-            let txt = rgb_to_colorref(pal.text_primary).0;
-            let _ = func(hwnd, 36, (&txt as *const u32).cast(), 4);
+        if let Ok(dwmapi) = LoadLibraryW(w!("dwmapi.dll")) {
+            if let Some(proc) = GetProcAddress(dwmapi, windows::core::s!("DwmSetWindowAttribute")) {
+                type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> i32;
+                let func: DwmSetAttrFn = std::mem::transmute(proc);
+                let round: u32 = 2; // DWMWCP_ROUND
+                let _ = func(hwnd, 33, (&round as *const u32).cast(), 4);
+                let dark_val: u32 = u32::from(dark_ui);
+                let _ = func(hwnd, 20, (&dark_val as *const u32).cast(), 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
+                let pal = if dark_ui { PALETTE_DARK } else { PALETTE_LIGHT };
+                let cap = rgb_to_colorref(pal.bg_window).0;
+                let _ = func(hwnd, 35, (&cap as *const u32).cast(), 4);
+                let txt = rgb_to_colorref(pal.text_primary).0;
+                let _ = func(hwnd, 36, (&txt as *const u32).cast(), 4);
+            }
+            let _ = FreeLibrary(dwmapi);
         }
+    }
+}
+
+/// Callback para notificar todas as janelas do Microsoft Office abertas sobre alteração de configuração.
+unsafe extern "system" fn enum_notify_office_callback(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len > 0 {
+        let classe = String::from_utf16_lossy(&buf[..len as usize]);
+        if OFFICE_WINDOW_CLASSES
+            .iter()
+            .any(|c| classe.eq_ignore_ascii_case(c))
+        {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_OFFICETAB_RECARREGAR, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    BOOL(1)
+}
+
+/// Envia `WM_OFFICETAB_RECARREGAR` para todas as instâncias ativas do Office aplicarem as mudanças em tempo real.
+fn notify_office_windows() {
+    unsafe {
+        let _ = EnumWindows(Some(enum_notify_office_callback), LPARAM(0));
     }
 }
 
@@ -671,11 +711,22 @@ unsafe fn current_preview_theme(hwnd: HWND) -> (Theme, bool) {
         if let Some((_, style)) = style_labels().get(selected_style.max(0) as usize) {
             theme.style = *style;
         }
-        let show_close = STATE
+        let (show_close, adaptive) = STATE
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|s| s.show_close))
-            .unwrap_or(true);
+            .and_then(|g| g.as_ref().map(|s| (s.show_close, s.adaptive)))
+            .unwrap_or((true, false));
+
+        if adaptive || theme.name.eq_ignore_ascii_case("Light") {
+            // Reflete a paleta adaptativa do Word na pré-visualização quando habilitada
+            theme.bar_background = 0x00F5F6F8;
+            theme.inactive_tab_bg = 0x00CDD4DE;
+            theme.inactive_tab_text = 0x001B1A19;
+            theme.active_tab_bg = 0x00185ABD;
+            theme.active_tab_text = 0x00FFFFFF;
+            theme.tab_border = 0x008DA9D4;
+            theme.custom_accent_color = Some(0x00185ABD);
+        }
         (theme, show_close)
     }
 }
@@ -796,19 +847,44 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
         let _ = DeleteObject(bar_pen);
 
         let tabs = [
-            ("Relatório.docx", true, 0x00DCE9FA),
-            ("Orçamento.xlsx", false, 0x00DCF2E4),
-            ("Projeto.pptx", false, 0x00FCE6DF),
+            ("Relatório.docx", true),
+            ("Orçamento.xlsx", false),
+            ("Projeto.pptx", false),
         ];
 
         let mut x = scale(CONTENT_X + 24, dpi);
         let tab_w = scale(174, dpi);
         let tab_top = scale(108, dpi);
         let tab_bottom = scale(134, dpi);
+        let accent_col = theme.custom_accent_color.unwrap_or(pal.accent);
+        let tema_escuro = cor_e_escura(theme.bar_background);
+        let line_accent = if tema_escuro && cor_e_escura(accent_col) {
+            0x00FFFFFF
+        } else {
+            accent_col
+        };
 
-        for (idx, (title, active, glass_tint)) in tabs.iter().enumerate() {
+        for (idx, (title, active)) in tabs.iter().enumerate() {
             let bg = if *active { theme.active_tab_bg } else { theme.inactive_tab_bg };
-            let fg = if *active { theme.active_tab_text } else { theme.inactive_tab_text };
+            let tem_caixa = match theme.style {
+                TabStyle::Chrome | TabStyle::Edge => *active,
+                TabStyle::RightAngle | TabStyle::LeftRounded => true,
+                TabStyle::RightRounded => false,
+            };
+            let fg = if !tem_caixa {
+                // Texto desenhado diretamente sobre bar_background: garante alto contraste
+                if tema_escuro {
+                    if *active { 0x00FFFFFF } else { 0x00E6EAEF }
+                } else if *active {
+                    0x001A1A1A
+                } else {
+                    0x00444746
+                }
+            } else if *active {
+                theme.active_tab_text
+            } else {
+                theme.inactive_tab_text
+            };
 
             match theme.style {
                 TabStyle::Chrome => {
@@ -843,8 +919,9 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
                     // Fluent (Windows 11)
                     if *active {
                         let r = scale(8, dpi);
-                        let sh_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(pal.border_card));
-                        let sh_brush = CreateSolidBrush(rgb_to_colorref(pal.border_card));
+                        let sh_col = Theme::darken(theme.bar_background, 0.12);
+                        let sh_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(sh_col));
+                        let sh_brush = CreateSolidBrush(rgb_to_colorref(sh_col));
                         let op = SelectObject(hdc, sh_pen);
                         let ob = SelectObject(hdc, sh_brush);
                         let _ = RoundRect(hdc, x + 1, tab_top + 2, x + tab_w - 1, tab_bottom + 1, r, r);
@@ -879,10 +956,30 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
                     }
                 }
                 TabStyle::RightAngle => {
-                    // Glass 3D (Vidro Fosco)
+                    // Glass 3D (Vidro Fosco): usa cores reais do tema com adaptação claro/escuro
                     let r = scale(7, dpi);
-                    let t_brush = CreateSolidBrush(rgb_to_colorref(*glass_tint));
-                    let t_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(0x00FFFFFF));
+                    let glass_bg = if tema_escuro {
+                        if *active {
+                            Theme::interpolate_color(bg, accent_col, 0.25)
+                        } else {
+                            Theme::lighten(bg, 0.08)
+                        }
+                    } else if *active {
+                        Theme::interpolate_color(accent_col, 0x00FFFFFF, 0.86)
+                    } else {
+                        Theme::interpolate_color(bg, 0x00FFFFFF, 0.35)
+                    };
+                    let glass_border = if *active {
+                        if tema_escuro {
+                            accent_col
+                        } else {
+                            Theme::interpolate_color(accent_col, 0x00FFFFFF, 0.55)
+                        }
+                    } else {
+                        theme.tab_border
+                    };
+                    let t_brush = CreateSolidBrush(rgb_to_colorref(glass_bg));
+                    let t_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(glass_border));
                     let op = SelectObject(hdc, t_pen);
                     let ob = SelectObject(hdc, t_brush);
                     let _ = RoundRect(hdc, x, tab_top, x + tab_w, tab_bottom, r, r);
@@ -903,7 +1000,12 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
                     let _ = DeleteObject(t_brush);
                     let _ = DeleteObject(t_pen);
                     if *active {
-                        let top_brush = CreateSolidBrush(rgb_to_colorref(pal.accent));
+                        let classic_accent = if cor_e_escura(bg) && cor_e_escura(accent_col) {
+                            0x00FFFFFF
+                        } else {
+                            accent_col
+                        };
+                        let top_brush = CreateSolidBrush(rgb_to_colorref(classic_accent));
                         let _ = FillRect(
                             hdc,
                             &RECT {
@@ -920,8 +1022,8 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
                 TabStyle::RightRounded => {
                     // Minimalista (Linha Inferior)
                     if *active {
-                        let line_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(pal.accent));
-                        let line_brush = CreateSolidBrush(rgb_to_colorref(pal.accent));
+                        let line_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(line_accent));
+                        let line_brush = CreateSolidBrush(rgb_to_colorref(line_accent));
                         let op = SelectObject(hdc, line_pen);
                         let ob = SelectObject(hdc, line_brush);
                         let _ = RoundRect(
@@ -1421,7 +1523,7 @@ unsafe fn paint_window(hwnd: HWND) {
             }
         }
 
-        let _ = EndPaint(hwnd, &mut ps);
+        let _ = EndPaint(hwnd, &ps);
     }
 }
 
@@ -1612,13 +1714,29 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
             );
         }
 
-        // Centraliza na tela
-        let win_w = scale(WIN_W, dpi);
-        let win_h = scale(WIN_H, dpi);
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-        let x = ((screen_w - win_w) / 2).max(0);
-        let y = ((screen_h - win_h) / 2).max(0);
+        // Centraliza na área de trabalho do monitor ativo respeitando SPI_GETWORKAREA
+        let mut work = RECT::default();
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            work = mi.rcWork;
+        } else {
+            let _ = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut work as *mut RECT).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+        let work_w = (work.right - work.left).max(640);
+        let work_h = (work.bottom - work.top).max(480);
+        let win_w = scale(WIN_W, dpi).min(work_w);
+        let win_h = scale(WIN_H, dpi).min(work_h);
+        let x = work.left + ((work_w - win_w) / 2).max(0);
+        let y = work.top + ((work_h - win_h) / 2).max(0);
         let _ = SetWindowPos(hwnd, HWND_TOP, x, y, win_w, win_h, SWP_NOZORDER);
     }
 }
@@ -1666,6 +1784,91 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 }
                 populate_form(hwnd, &config);
                 update_section_visibility(hwnd, Section::Geral);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            unsafe {
+                let new_dpi = ((wparam.0 & 0xFFFF) as i32).max(96);
+                let pal = current_palette();
+                if let Ok(mut guard) = UI_RES.lock() {
+                    if let Some(old_res) = guard.take() {
+                        free_resources(&old_res);
+                    }
+                    let mut new_res = UiResources {
+                        dpi: new_dpi,
+                        font_title: create_ui_font(new_dpi, 22, FW_BOLD.0 as i32),
+                        font_subtitle: create_ui_font(new_dpi, 13, FW_NORMAL.0 as i32),
+                        font_section: create_ui_font(new_dpi, 14, FW_SEMIBOLD.0 as i32),
+                        font_body: create_ui_font(new_dpi, 13, FW_NORMAL.0 as i32),
+                        font_small: create_ui_font(new_dpi, 12, FW_SEMIBOLD.0 as i32),
+                        ..Default::default()
+                    };
+                    rebuild_brushes(&mut new_res, pal);
+
+                    let controls = [
+                        (ID_NAV_GERAL, [12, 48, SIDEBAR_W - 24, 34], new_res.font_body),
+                        (ID_NAV_APARENCIA, [12, 88, SIDEBAR_W - 24, 34], new_res.font_body),
+                        (ID_NAV_COMPORTAMENTO, [12, 128, SIDEBAR_W - 24, 34], new_res.font_body),
+                        (ID_NAV_SOBRE, [12, 168, SIDEBAR_W - 24, 34], new_res.font_body),
+                        (ID_TOGGLE_DARK_UI, [12, 522, SIDEBAR_W - 24, 34], new_res.font_body),
+                        (ID_LBL_THEME, [CONTENT_X + 16, 214, 200, 18], new_res.font_small),
+                        (ID_THEME, [CONTENT_X + 16, 236, 274, 260], new_res.font_body),
+                        (ID_LBL_STYLE, [CONTENT_X + 314, 214, 200, 18], new_res.font_small),
+                        (ID_STYLE, [CONTENT_X + 314, 236, 270, 200], new_res.font_body),
+                        (ID_LBL_POSITION, [CONTENT_X + 16, 278, 180, 18], new_res.font_small),
+                        (ID_POSITION, [CONTENT_X + 16, 300, 180, 160], new_res.font_body),
+                        (ID_LBL_HEIGHT, [CONTENT_X + 214, 278, 84, 18], new_res.font_small),
+                        (ID_HEIGHT, [CONTENT_X + 214, 300, 76, 25], new_res.font_body),
+                        (ID_ADAPTIVE, [CONTENT_X + 314, 298, 270, 28], new_res.font_body),
+                        (ID_IMPORT, [CONTENT_X, 526, 118, 34], new_res.font_body),
+                        (ID_EXPORT, [CONTENT_X + 126, 526, 118, 34], new_res.font_body),
+                        (ID_RESET, [CONTENT_X + 252, 526, 84, 34], new_res.font_body),
+                        (ID_SAVE, [CONTENT_X + 356, 526, 160, 34], new_res.font_section),
+                        (ID_CLOSE, [CONTENT_X + 524, 526, 76, 34], new_res.font_body),
+                    ];
+                    for (id, b, f) in controls {
+                        if let Ok(ctrl) = GetDlgItem(hwnd, id) {
+                            let _ = SendMessageW(ctrl, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(0));
+                            let _ = SetWindowPos(
+                                ctrl,
+                                HWND_TOP,
+                                scale(b[0], new_dpi),
+                                scale(b[1], new_dpi),
+                                scale(b[2], new_dpi),
+                                scale(b[3], new_dpi),
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                    for id in [ID_SHOW_CLOSE, ID_MULTILINE, ID_WHEEL_SCROLL, ID_DRAG_REORDER] {
+                        if let Ok(ctrl) = GetDlgItem(hwnd, id) {
+                            let _ = SendMessageW(ctrl, WM_SETFONT, WPARAM(new_res.font_body.0 as usize), LPARAM(0));
+                        }
+                    }
+                    *guard = Some(new_res);
+                }
+
+                let sec = STATE
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.section))
+                    .unwrap_or(Section::Geral);
+                update_section_visibility(hwnd, sec);
+
+                if lparam.0 != 0 {
+                    let suggested = &*(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let _ = InvalidateRect(hwnd, None, true);
             }
             LRESULT(0)
         }
@@ -1785,7 +1988,10 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         let _ = InvalidateRect(hwnd, None, false);
                     }
                     ID_SAVE => match read_form_into_config(hwnd).and_then(|cfg| save_effective_config(&cfg).map_err(|e| e.to_string())) {
-                        Ok(()) => set_status(hwnd, "✓ Configurações salvas. Reabra o Office se necessário.", false),
+                        Ok(()) => {
+                            notify_office_windows();
+                            set_status(hwnd, "✓ Configurações salvas e aplicadas às janelas do Office.", false);
+                        }
                         Err(err) => set_status(hwnd, &format!("✕ {err}"), true),
                     },
                     ID_RESET => {
@@ -1814,7 +2020,8 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                             st.config = imported.clone();
                                         }
                                         populate_form(hwnd, &imported);
-                                        set_status(hwnd, "✓ Configuração importada e salva.", false);
+                                        notify_office_windows();
+                                        set_status(hwnd, "✓ Configuração importada, salva e aplicada.", false);
                                     }
                                 }
                                 Err(err) => set_status(hwnd, &format!("✕ {err}"), true),
@@ -1906,8 +2113,10 @@ fn main() {
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {
-            let _ = TranslateMessage(&message);
-            let _ = DispatchMessageW(&message);
+            if !IsDialogMessageW(hwnd, &message).as_bool() {
+                let _ = TranslateMessage(&message);
+                let _ = DispatchMessageW(&message);
+            }
         }
     }
 }

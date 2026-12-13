@@ -19,8 +19,11 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowThreadProcessId, IsWindow, SWP_NOSIZE, WINDOWPOS,
+};
 use windows::core::Result;
 
 const OFFICETAB_SUBCLASS_ID: usize = 0x4F544142; // 'OTAB'
@@ -32,7 +35,9 @@ pub struct SubclassManager;
 
 impl SubclassManager {
     pub fn new() -> Self {
-        let mut guard = JANELAS_SUBCLASSED.lock().unwrap();
+        let mut guard = JANELAS_SUBCLASSED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.is_none() {
             *guard = Some(HashSet::new());
         }
@@ -76,12 +81,23 @@ impl SubclassManager {
 
     /// Remove o subclassing de todas as janelas ativas rastreadas.
     pub fn unsubclass_all(&self) {
-        if let Ok(mut guard) = JANELAS_SUBCLASSED.lock()
+        let hwnds = if let Ok(mut guard) = JANELAS_SUBCLASSED.lock()
             && let Some(ref mut set) = *guard
         {
-            for &raw_hwnd in set.iter() {
-                let hwnd = HWND(raw_hwnd as *mut _);
-                unsafe {
+            std::mem::take(set)
+        } else {
+            return;
+        };
+
+        let thread_atual = unsafe { GetCurrentThreadId() };
+        for raw_hwnd in hwnds {
+            let hwnd = HWND(raw_hwnd as *mut _);
+            unsafe {
+                if !IsWindow(hwnd).as_bool() {
+                    continue;
+                }
+                // RemoveWindowSubclass só é seguro na thread dona da janela
+                if GetWindowThreadProcessId(hwnd, None) == thread_atual {
                     let _ = RemoveWindowSubclass(
                         hwnd,
                         Some(procedimento_subclass),
@@ -89,7 +105,6 @@ impl SubclassManager {
                     );
                 }
             }
-            set.clear();
         }
     }
 }
@@ -159,9 +174,14 @@ fn procedimento_subclass_interno(
         }
 
         WM_ERASEBKGND => {
+            if !unsafe { IsWindow(hwnd).as_bool() } {
+                return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            }
             let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            crate::tab_manager::despachar_erase_faixa_barra(hwnd, hdc);
+            if wparam.0 != 0 {
+                let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+                crate::tab_manager::despachar_erase_faixa_barra(hwnd, hdc);
+            }
             return res;
         }
 
@@ -171,8 +191,17 @@ fn procedimento_subclass_interno(
             if !unsafe { IsWindow(hwnd).as_bool() } {
                 return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
             }
+            let deve_despachar = if msg == WM_WINDOWPOSCHANGED && lparam.0 != 0 {
+                let wp = unsafe { &*(lparam.0 as *const WINDOWPOS) };
+                // Quando SWP_NOSIZE está ausente, DefSubclassProc já gerará WM_SIZE
+                (wp.flags & SWP_NOSIZE).0 != 0
+            } else {
+                true
+            };
             let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-            crate::tab_manager::despachar_size(hwnd);
+            if deve_despachar {
+                crate::tab_manager::despachar_size(hwnd);
+            }
             return res;
         }
 

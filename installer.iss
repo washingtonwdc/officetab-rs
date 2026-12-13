@@ -3,7 +3,7 @@
 ; ==============================================================================
 
 #define MyAppName "Office Tab Pro (Rust)"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.3.1"
 #define MyAppPublisher "Washington / Open Source Community"
 #define MyAppURL "https://github.com/washingtonwdc/officetab-rs"
 #define MyAppExeName "officetab-config.exe"
@@ -32,7 +32,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 CloseApplications=yes
 RestartApplications=no
-UninstallDisplayIcon={app}\{#MyAppExeName}
+SetupIconFile=officetab-config.ico
+UninstallDisplayIcon={app}\officetab-config.ico
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -44,6 +45,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "target\release\{#MyAppDllName}"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "officetab-config.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalar-OfficeTab.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Desinstalar-OfficeTab.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Testar-OfficeTab.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -55,11 +57,11 @@ Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Painel de Configurações do Office Tab"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\Painel de Configurações do Office Tab"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\officetab-config.ico"
 Name: "{group}\Diagnóstico e Testes do Office Tab"; Filename: "{app}\Testar.bat"
 Name: "{group}\README - Documentação"; Filename: "{app}\README.md"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Office Tab Configurações"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\Office Tab Configurações"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\officetab-config.ico"; Tasks: desktopicon
 
 [Run]
 ; Registra o add-in no Office via script PowerShell que ajusta Word, Excel, PowerPoint, Access, Project, Visio, Publisher e Resiliency

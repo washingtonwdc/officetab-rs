@@ -16,10 +16,13 @@
 //!
 //! Implementação central do Office Tab Pro integrando COM, gerenciamento de abas e janelas.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::HWND;
 use windows::core::Result;
 
 use crate::tab_manager::JanelaDocumento;
+
+static INSTANCIAS_ATIVAS: AtomicUsize = AtomicUsize::new(0);
 
 /// Estrutura orquestradora do Office Tab
 pub struct OfficeTab;
@@ -32,8 +35,9 @@ impl OfficeTab {
 
     /// Inicializa os subsistemas necessários (COM, DPI awareness)
     pub fn initialize(&self) -> Result<()> {
-        let _ = crate::utils::init_com();
-        let _ = crate::utils::set_dpi_awareness();
+        crate::utils::init_com()?;
+        crate::utils::set_dpi_awareness()?;
+        INSTANCIAS_ATIVAS.fetch_add(1, Ordering::AcqRel);
         crate::tab_manager::obter_ou_criar_gerenciador();
         Ok(())
     }
@@ -57,19 +61,23 @@ impl OfficeTab {
     /// Anexa monitoramento a uma janela específica de documento
     pub fn handle_document_window(&self, hwnd: HWND) -> Result<()> {
         unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+            windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                 hwnd,
                 crate::tab_manager::WM_OFFICETAB_INICIALIZAR,
                 windows::Win32::Foundation::WPARAM(0),
                 windows::Win32::Foundation::LPARAM(0),
-            );
+            )?;
         }
         Ok(())
     }
 
     /// Encerra as operações do add-in e remove todos os ganchos do sistema
     pub fn shutdown(&self) {
-        crate::tab_manager::desativar_gerenciador_global();
+        let prev = INSTANCIAS_ATIVAS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        if matches!(prev, Ok(1) | Err(_)) {
+            crate::tab_manager::desativar_gerenciador_global();
+        }
     }
 }
 

@@ -21,14 +21,56 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows::Win32::Foundation::BOOL;
+use windows::Win32::Foundation::{BOOL, SysStringLen};
 use windows::Win32::System::Com::{
     DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, IClassFactory, IClassFactory_Impl, IDispatch,
 };
 use windows::Win32::System::Variant::{VT_BSTR, VT_DISPATCH, VT_I2, VT_I4, VariantClear};
 use windows::core::{
-    Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Result, VARIANT, implement, w,
+    BSTR, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Result, VARIANT, implement, w,
 };
+
+/// Guarda RAII que garante a chamada a `VariantClear` ao sair de escopo,
+/// evitando vazamentos de `IDispatch` ou `BSTR` em retornos antecipados ou pânicos.
+struct VariantGuard(VARIANT);
+
+impl VariantGuard {
+    fn new() -> Self {
+        Self(VARIANT::default())
+    }
+
+    fn as_mut(&mut self) -> &mut VARIANT {
+        &mut self.0
+    }
+
+    fn as_ptr(&self) -> *const VARIANT {
+        &self.0
+    }
+}
+
+impl Drop for VariantGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = VariantClear(&mut self.0);
+        }
+    }
+}
+
+/// Lê uma `BSTR` bruta respeitando seu comprimento real via `SysStringLen`.
+///
+/// # Safety
+/// `ptr` deve ser um ponteiro válido para `BSTR` alocada pelo COM/Automation.
+unsafe fn ler_bstr_completa(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let len = unsafe { SysStringLen(std::mem::transmute::<&*const u16, &BSTR>(&ptr)) as usize };
+    if len == 0 {
+        return String::new();
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    String::from_utf16_lossy(slice)
+}
 
 /// GUIDs oficiais de classes e interfaces do Microsoft Office
 pub const ADDIN_CLSID: GUID = GUID::from_u128(0x9a1929ef_1495_413e_993c_326dd15e35df);
@@ -126,19 +168,18 @@ pub fn criar_documento_com() -> bool {
             }
 
             let dp = DISPPARAMS::default();
-            let mut result_col = VARIANT::default();
+            let mut result_col = VariantGuard::new();
             let hr_col = app.Invoke(
                 dispid_col,
                 &GUID::zeroed(),
                 0,
                 DISPATCH_PROPERTYGET,
                 &dp,
-                Some(&mut result_col),
+                Some(result_col.as_mut()),
                 None,
                 None,
             );
             if hr_col.is_err() {
-                let _ = VariantClear(&mut result_col);
                 continue;
             }
 
@@ -151,7 +192,7 @@ pub fn criar_documento_com() -> bool {
                 pdisp_val: *mut c_void,
                 extra: usize,
             }
-            let raw = &result_col as *const VARIANT as *const RawVariant;
+            let raw = result_col.as_ptr() as *const RawVariant;
             if (*raw).vt == VT_DISPATCH.0 && !(*raw).pdisp_val.is_null() {
                 let col = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<
                     *mut c_void,
@@ -162,18 +203,17 @@ pub fn criar_documento_com() -> bool {
                 let hr_add_name = col.GetIDsOfNames(&GUID::zeroed(), &add_name, 1, 0, &mut add_id);
                 let mut sucesso = false;
                 if hr_add_name.is_ok() {
-                    let mut result_doc = VARIANT::default();
+                    let mut result_doc = VariantGuard::new();
                     let hr_add = col.Invoke(
                         add_id,
                         &GUID::zeroed(),
                         0,
                         DISPATCH_METHOD,
                         &dp,
-                        Some(&mut result_doc),
+                        Some(result_doc.as_mut()),
                         None,
                         None,
                     );
-                    let _ = VariantClear(&mut result_doc);
 
                     if hr_add.is_ok() {
                         crate::tab_manager::log_debug(
@@ -193,13 +233,9 @@ pub fn criar_documento_com() -> bool {
                     ));
                 }
 
-                // Libera result_col de forma segura uma única vez
-                let _ = VariantClear(&mut result_col);
                 if sucesso {
                     return true;
                 }
-            } else {
-                let _ = VariantClear(&mut result_col);
             }
         }
 
@@ -280,7 +316,7 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                 continue;
             }
 
-            let mut res_wbs = VARIANT::default();
+            let mut res_wbs = VariantGuard::new();
             if app
                 .Invoke(
                     dispid_wbs,
@@ -288,19 +324,17 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                     0,
                     DISPATCH_PROPERTYGET,
                     &dp_vazio,
-                    Some(&mut res_wbs),
+                    Some(res_wbs.as_mut()),
                     None,
                     None,
                 )
                 .is_err()
             {
-                let _ = VariantClear(&mut res_wbs);
                 continue;
             }
 
-            let raw_wbs = &res_wbs as *const VARIANT as *const RawVariant;
+            let raw_wbs = res_wbs.as_ptr() as *const RawVariant;
             if (*raw_wbs).vt != VT_DISPATCH.0 || (*raw_wbs).data.ptr.is_null() {
-                let _ = VariantClear(&mut res_wbs);
                 continue;
             }
 
@@ -317,7 +351,7 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                 .GetIDsOfNames(&GUID::zeroed(), &nome_count, 1, 0, &mut dispid_count)
                 .is_ok()
             {
-                let mut res_count = VARIANT::default();
+                let mut res_count = VariantGuard::new();
                 if wbs
                     .Invoke(
                         dispid_count,
@@ -325,20 +359,19 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                         0,
                         DISPATCH_PROPERTYGET,
                         &dp_vazio,
-                        Some(&mut res_count),
+                        Some(res_count.as_mut()),
                         None,
                         None,
                     )
                     .is_ok()
                 {
-                    let rc = &res_count as *const VARIANT as *const RawVariant;
+                    let rc = res_count.as_ptr() as *const RawVariant;
                     if (*rc).vt == VT_I4.0 {
                         count = (*rc).data.i32_val;
                     } else if (*rc).vt == VT_I2.0 {
                         count = (*rc).data.i16_val as i32;
                     }
                 }
-                let _ = VariantClear(&mut res_count);
             }
 
             crate::tab_manager::log_debug(&format!(
@@ -347,8 +380,7 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
             ));
 
             if count <= 0 {
-                let _ = VariantClear(&mut res_wbs);
-                return false;
+                continue;
             }
 
             let mut dispid_item = 0i32;
@@ -357,7 +389,6 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                 .GetIDsOfNames(&GUID::zeroed(), &nome_item, 1, 0, &mut dispid_item)
                 .is_err()
             {
-                let _ = VariantClear(&mut res_wbs);
                 continue;
             }
 
@@ -365,39 +396,36 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
             let mut fechou = false;
 
             for idx in 1..=count {
-                let mut arg_idx = VARIANT::default();
+                let mut arg_idx = VariantGuard::new();
                 {
-                    let raw_arg = &mut arg_idx as *mut VARIANT as *mut RawVariant;
+                    let raw_arg = arg_idx.as_mut() as *mut VARIANT as *mut RawVariant;
                     (*raw_arg).vt = VT_I4.0;
                     (*raw_arg).data.i32_val = idx;
                 }
                 let dp_item = DISPPARAMS {
-                    rgvarg: &mut arg_idx as *mut VARIANT,
+                    rgvarg: arg_idx.as_mut() as *mut VARIANT,
                     cArgs: 1,
                     ..Default::default()
                 };
 
-                let mut res_wb = VARIANT::default();
+                let mut res_wb = VariantGuard::new();
                 let hr_item = wbs.Invoke(
                     dispid_item,
                     &GUID::zeroed(),
                     0,
                     DISPATCH_PROPERTYGET | DISPATCH_METHOD,
                     &dp_item,
-                    Some(&mut res_wb),
+                    Some(res_wb.as_mut()),
                     None,
                     None,
                 );
-                let _ = VariantClear(&mut arg_idx);
 
                 if hr_item.is_err() {
-                    let _ = VariantClear(&mut res_wb);
                     continue;
                 }
 
-                let raw_wb = &res_wb as *const VARIANT as *const RawVariant;
+                let raw_wb = res_wb.as_ptr() as *const RawVariant;
                 if (*raw_wb).vt != VT_DISPATCH.0 || (*raw_wb).data.ptr.is_null() {
-                    let _ = VariantClear(&mut res_wb);
                     continue;
                 }
 
@@ -413,7 +441,7 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                     .GetIDsOfNames(&GUID::zeroed(), &nome_prop, 1, 0, &mut dispid_name)
                     .is_ok()
                 {
-                    let mut res_name = VARIANT::default();
+                    let mut res_name = VariantGuard::new();
                     if wb
                         .Invoke(
                             dispid_name,
@@ -421,29 +449,21 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                             0,
                             DISPATCH_PROPERTYGET,
                             &dp_vazio,
-                            Some(&mut res_name),
+                            Some(res_name.as_mut()),
                             None,
                             None,
                         )
                         .is_ok()
                     {
-                        let rn = &res_name as *const VARIANT as *const RawVariant;
+                        let rn = res_name.as_ptr() as *const RawVariant;
                         if (*rn).vt == VT_BSTR.0 && !(*rn).data.bstr.is_null() {
-                            let ptr = (*rn).data.bstr;
-                            let mut len = 0usize;
-                            while *ptr.add(len) != 0 && len < 512 {
-                                len += 1;
-                            }
-                            let slice = std::slice::from_raw_parts(ptr, len);
-                            wb_name = String::from_utf16_lossy(slice);
+                            wb_name = ler_bstr_completa((*rn).data.bstr);
                         }
                     }
-                    let _ = VariantClear(&mut res_name);
                 }
 
                 let wb_norm = normalizar_nome_workbook(&wb_name);
-                let corresponde = count == 1
-                    || wb_name.eq_ignore_ascii_case(titulo_alvo)
+                let corresponde = wb_name.eq_ignore_ascii_case(titulo_alvo)
                     || (!alvo_norm.is_empty() && wb_norm == alvo_norm);
 
                 crate::tab_manager::log_debug(&format!(
@@ -458,18 +478,17 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                         .GetIDsOfNames(&GUID::zeroed(), &nome_close, 1, 0, &mut dispid_close)
                         .is_ok()
                     {
-                        let mut res_close = VARIANT::default();
+                        let mut res_close = VariantGuard::new();
                         let hr_close = wb.Invoke(
                             dispid_close,
                             &GUID::zeroed(),
                             0,
                             DISPATCH_METHOD,
                             &dp_vazio,
-                            Some(&mut res_close),
+                            Some(res_close.as_mut()),
                             None,
                             None,
                         );
-                        let _ = VariantClear(&mut res_close);
                         if hr_close.is_ok() {
                             crate::tab_manager::log_debug(&format!(
                                 "fechar_documento_com: '{}' fechado com SUCESSO via COM!",
@@ -483,15 +502,13 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                             ));
                         }
                     }
-                    let _ = VariantClear(&mut res_wb);
                     break;
                 }
-
-                let _ = VariantClear(&mut res_wb);
             }
 
-            let _ = VariantClear(&mut res_wbs);
-            return fechou;
+            if fechou {
+                return true;
+            }
         }
 
         false
@@ -548,7 +565,7 @@ pub fn renomear_e_salvar_documento_com(
                 continue;
             }
 
-            let mut res_wbs = VARIANT::default();
+            let mut res_wbs = VariantGuard::new();
             if app
                 .Invoke(
                     dispid_wbs,
@@ -556,19 +573,17 @@ pub fn renomear_e_salvar_documento_com(
                     0,
                     DISPATCH_PROPERTYGET,
                     &dp_vazio,
-                    Some(&mut res_wbs),
+                    Some(res_wbs.as_mut()),
                     None,
                     None,
                 )
                 .is_err()
             {
-                let _ = VariantClear(&mut res_wbs);
                 continue;
             }
 
-            let raw_wbs = &res_wbs as *const VARIANT as *const RawVariant;
+            let raw_wbs = res_wbs.as_ptr() as *const RawVariant;
             if (*raw_wbs).vt != VT_DISPATCH.0 || (*raw_wbs).data.ptr.is_null() {
-                let _ = VariantClear(&mut res_wbs);
                 continue;
             }
 
@@ -584,7 +599,7 @@ pub fn renomear_e_salvar_documento_com(
                 .GetIDsOfNames(&GUID::zeroed(), &nome_count, 1, 0, &mut dispid_count)
                 .is_ok()
             {
-                let mut res_count = VARIANT::default();
+                let mut res_count = VariantGuard::new();
                 if wbs
                     .Invoke(
                         dispid_count,
@@ -592,25 +607,23 @@ pub fn renomear_e_salvar_documento_com(
                         0,
                         DISPATCH_PROPERTYGET,
                         &dp_vazio,
-                        Some(&mut res_count),
+                        Some(res_count.as_mut()),
                         None,
                         None,
                     )
                     .is_ok()
                 {
-                    let rc = &res_count as *const VARIANT as *const RawVariant;
+                    let rc = res_count.as_ptr() as *const RawVariant;
                     if (*rc).vt == VT_I4.0 {
                         count = (*rc).data.i32_val;
                     } else if (*rc).vt == VT_I2.0 {
                         count = (*rc).data.i16_val as i32;
                     }
                 }
-                let _ = VariantClear(&mut res_count);
             }
 
             if count <= 0 {
-                let _ = VariantClear(&mut res_wbs);
-                return Err("Nenhum documento aberto encontrado.".to_string());
+                continue;
             }
 
             let mut dispid_item = 0i32;
@@ -619,46 +632,42 @@ pub fn renomear_e_salvar_documento_com(
                 .GetIDsOfNames(&GUID::zeroed(), &nome_item, 1, 0, &mut dispid_item)
                 .is_err()
             {
-                let _ = VariantClear(&mut res_wbs);
                 continue;
             }
 
             let alvo_norm = normalizar_nome_workbook(titulo_alvo);
 
             for idx in 1..=count {
-                let mut arg_idx = VARIANT::default();
+                let mut arg_idx = VariantGuard::new();
                 {
-                    let raw_arg = &mut arg_idx as *mut VARIANT as *mut RawVariant;
+                    let raw_arg = arg_idx.as_mut() as *mut VARIANT as *mut RawVariant;
                     (*raw_arg).vt = VT_I4.0;
                     (*raw_arg).data.i32_val = idx;
                 }
                 let dp_item = DISPPARAMS {
-                    rgvarg: &mut arg_idx as *mut VARIANT,
+                    rgvarg: arg_idx.as_mut() as *mut VARIANT,
                     cArgs: 1,
                     ..Default::default()
                 };
 
-                let mut res_wb = VARIANT::default();
+                let mut res_wb = VariantGuard::new();
                 let hr_item = wbs.Invoke(
                     dispid_item,
                     &GUID::zeroed(),
                     0,
                     DISPATCH_PROPERTYGET | DISPATCH_METHOD,
                     &dp_item,
-                    Some(&mut res_wb),
+                    Some(res_wb.as_mut()),
                     None,
                     None,
                 );
-                let _ = VariantClear(&mut arg_idx);
 
                 if hr_item.is_err() {
-                    let _ = VariantClear(&mut res_wb);
                     continue;
                 }
 
-                let raw_wb = &res_wb as *const VARIANT as *const RawVariant;
+                let raw_wb = res_wb.as_ptr() as *const RawVariant;
                 if (*raw_wb).vt != VT_DISPATCH.0 || (*raw_wb).data.ptr.is_null() {
-                    let _ = VariantClear(&mut res_wb);
                     continue;
                 }
 
@@ -672,7 +681,7 @@ pub fn renomear_e_salvar_documento_com(
                     if wb.GetIDsOfNames(&GUID::zeroed(), &prop, 1, 0, &mut dispid).is_err() {
                         return String::new();
                     }
-                    let mut res = VARIANT::default();
+                    let mut res = VariantGuard::new();
                     let mut out = String::new();
                     if wb
                         .Invoke(
@@ -681,34 +690,26 @@ pub fn renomear_e_salvar_documento_com(
                             0,
                             DISPATCH_PROPERTYGET,
                             &dp_vazio,
-                            Some(&mut res),
+                            Some(res.as_mut()),
                             None,
                             None,
                         )
                         .is_ok()
                     {
-                        let r = &res as *const VARIANT as *const RawVariant;
+                        let r = res.as_ptr() as *const RawVariant;
                         if (*r).vt == VT_BSTR.0 && !(*r).data.bstr.is_null() {
-                            let ptr = (*r).data.bstr;
-                            let mut len = 0usize;
-                            while *ptr.add(len) != 0 && len < 1024 {
-                                len += 1;
-                            }
-                            out = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                            out = ler_bstr_completa((*r).data.bstr);
                         }
                     }
-                    let _ = VariantClear(&mut res);
                     out
                 };
 
                 let wb_name = read_bstr_prop(w!("Name"));
                 let wb_norm = normalizar_nome_workbook(&wb_name);
-                let corresponde = count == 1
-                    || wb_name.eq_ignore_ascii_case(titulo_alvo)
+                let corresponde = wb_name.eq_ignore_ascii_case(titulo_alvo)
                     || (!alvo_norm.is_empty() && wb_norm == alvo_norm);
 
                 if !corresponde {
-                    let _ = VariantClear(&mut res_wb);
                     continue;
                 }
 
@@ -747,31 +748,30 @@ pub fn renomear_e_salvar_documento_com(
                     let utf16: Vec<u16> = caminho_str.encode_utf16().collect();
                     let bstr = windows::core::BSTR::from_wide(&utf16)
                         .map_err(|e| format!("Falha ao alocar BSTR: {:?}", e))?;
-                    let mut arg_path = VARIANT::default();
+                    let mut arg_path = VariantGuard::new();
                     {
-                        let raw_arg = &mut arg_path as *mut VARIANT as *mut RawVariant;
+                        let raw_arg = arg_path.as_mut() as *mut VARIANT as *mut RawVariant;
                         (*raw_arg).vt = VT_BSTR.0;
                         (*raw_arg).data.bstr = bstr.as_ptr();
                     }
-                    // Transfere a propriedade do BSTR para `arg_path` (evita double-free de SysFreeString)
+                    // Transfere a propriedade do BSTR para `arg_path`; VariantGuard libera via VariantClear
                     std::mem::forget(bstr);
                     let dp_save = DISPPARAMS {
-                        rgvarg: &mut arg_path as *mut VARIANT,
+                        rgvarg: arg_path.as_mut() as *mut VARIANT,
                         cArgs: 1,
                         ..Default::default()
                     };
-                    let mut res_save = VARIANT::default();
+                    let mut res_save = VariantGuard::new();
                     let hr_save = wb.Invoke(
                         dispid_save,
                         &GUID::zeroed(),
                         0,
                         DISPATCH_METHOD,
                         &dp_save,
-                        Some(&mut res_save),
+                        Some(res_save.as_mut()),
                         None,
                         None,
                     );
-                    let _ = VariantClear(&mut res_save);
                     if hr_save.is_ok() {
                         crate::tab_manager::log_debug(&format!(
                             "renomear_e_salvar_documento_com: salvo em '{}'",
@@ -783,12 +783,9 @@ pub fn renomear_e_salvar_documento_com(
                     }
                 }
 
-                let _ = VariantClear(&mut res_wb);
-                let _ = VariantClear(&mut res_wbs);
                 return resultado;
             }
 
-            let _ = VariantClear(&mut res_wbs);
             return Err("Documento correspondente não encontrado.".to_string());
         }
 
@@ -801,6 +798,7 @@ const E_NOTIMPL: HRESULT = HRESULT(0x80004001u32 as i32);
 const E_NOINTERFACE: HRESULT = HRESULT(0x80004002u32 as i32);
 const E_POINTER: HRESULT = HRESULT(0x80004003u32 as i32);
 const CLASS_E_NOAGGREGATION: HRESULT = HRESULT(0x80040110u32 as i32);
+const CLASS_E_CLASSNOTAVAILABLE: HRESULT = HRESULT(0x80040111u32 as i32);
 const DISP_E_UNKNOWNNAME: HRESULT = HRESULT(0x80020006u32 as i32);
 const DISP_E_MEMBERNOTFOUND: HRESULT = HRESULT(0x80020003u32 as i32);
 
@@ -871,7 +869,7 @@ unsafe extern "system" fn addin_query_interface(
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
-    if ppv.is_null() || riid.is_null() {
+    if ppv.is_null() || riid.is_null() || this.is_null() {
         return E_POINTER;
     }
     unsafe { *ppv = std::ptr::null_mut() };
@@ -889,17 +887,24 @@ unsafe extern "system" fn addin_query_interface(
 }
 
 unsafe extern "system" fn addin_add_ref(this: *mut c_void) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
     let instance = unsafe { &*(this as *const AddinInstance) };
     instance.ref_count.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 unsafe extern "system" fn addin_release(this: *mut c_void) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
     let instance_ptr = this as *mut AddinInstance;
     let old_count = unsafe { (*instance_ptr).ref_count.fetch_sub(1, Ordering::Release) };
     if old_count == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
-        OBJETOS_ATIVOS.fetch_sub(1, Ordering::AcqRel);
         drop(unsafe { Box::from_raw(instance_ptr) });
+        // Decrementa somente após destruir a instância para evitar DllCanUnloadNow prematuro
+        OBJETOS_ATIVOS.fetch_sub(1, Ordering::AcqRel);
         0
     } else {
         old_count - 1
@@ -1020,11 +1025,14 @@ unsafe extern "system" fn addin_on_begin_shutdown(
 ) -> HRESULT {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::tab_manager::log_debug("addin_on_begin_shutdown");
-        let instance = unsafe { &*(this as *const AddinInstance) };
-        if let Ok(mut lock) = instance.instancia.lock()
-            && let Some(app) = lock.take()
-        {
-            app.shutdown();
+        liberar_application_dispatch();
+        if !this.is_null() {
+            let instance = unsafe { &*(this as *const AddinInstance) };
+            if let Ok(mut lock) = instance.instancia.lock()
+                && let Some(app) = lock.take()
+            {
+                app.shutdown();
+            }
         }
         S_OK
     }))
@@ -1046,8 +1054,26 @@ static ADDIN_VTBL: IDTExtensibility2_Vtbl = IDTExtensibility2_Vtbl {
     OnBeginShutdown: addin_on_begin_shutdown,
 };
 
+/// Guarda RAII que contabiliza objetos COM ativos (incluindo `IClassFactory`) para `DllCanUnloadNow`.
+struct ContagemObjetoAtivo;
+
+impl ContagemObjetoAtivo {
+    fn new() -> Self {
+        OBJETOS_ATIVOS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ContagemObjetoAtivo {
+    fn drop(&mut self) {
+        OBJETOS_ATIVOS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[implement(IClassFactory)]
-struct FabricaSuplemento;
+struct FabricaSuplemento {
+    _ativo: ContagemObjetoAtivo,
+}
 
 impl IClassFactory_Impl for FabricaSuplemento_Impl {
     fn CreateInstance(
@@ -1057,7 +1083,7 @@ impl IClassFactory_Impl for FabricaSuplemento_Impl {
         ppv: *mut *mut c_void,
     ) -> Result<()> {
         if ppv.is_null() || riid.is_null() {
-            return Err(Error::from(E_NOINTERFACE));
+            return Err(Error::from(E_POINTER));
         }
 
         unsafe { *ppv = std::ptr::null_mut() };
@@ -1117,15 +1143,18 @@ pub unsafe fn get_class_object(
     ppv: *mut *mut c_void,
 ) -> Result<()> {
     if rclsid.is_null() || riid.is_null() || ppv.is_null() {
-        return Err(Error::from(E_NOINTERFACE));
+        return Err(Error::from(E_POINTER));
     }
 
     unsafe { *ppv = std::ptr::null_mut() };
     if unsafe { *rclsid } != ADDIN_CLSID {
-        return Err(Error::from(E_NOINTERFACE));
+        return Err(Error::from(CLASS_E_CLASSNOTAVAILABLE));
     }
 
-    let fabrica: IClassFactory = FabricaSuplemento.into();
+    let fabrica: IClassFactory = FabricaSuplemento {
+        _ativo: ContagemObjetoAtivo::new(),
+    }
+    .into();
     consultar_interface(&fabrica, riid, ppv)
 }
 

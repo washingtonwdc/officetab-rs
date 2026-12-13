@@ -25,9 +25,28 @@ use windows::Win32::System::Registry::{
 use windows::core::{PCWSTR, Result};
 
 const ADDIN_PROG_ID: &str = crate::com_addin_simple::ADDIN_PROG_ID;
-const ADDIN_CLSID_STR: &str = "{9a1929ef-1495-413e-993c-326dd15e35df}";
 const ADDIN_DESC: &str = "Office Tab Rust";
 const LOAD_BEHAVIOR: u32 = 3; // 3 = Carregar na inicialização do Office
+
+/// Formata `crate::com_addin_simple::ADDIN_CLSID` como `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`
+/// evitando duplicação manual do GUID no registro.
+fn formatar_clsid() -> String {
+    let g = crate::com_addin_simple::ADDIN_CLSID;
+    format!(
+        "{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}",
+        g.data1,
+        g.data2,
+        g.data3,
+        g.data4[0],
+        g.data4[1],
+        g.data4[2],
+        g.data4[3],
+        g.data4[4],
+        g.data4[5],
+        g.data4[6],
+        g.data4[7],
+    )
+}
 
 const OFFICE_APPS: &[&str] = &[
     "Word",
@@ -122,6 +141,7 @@ fn definir_valor_dword(hkey: HKEY, nome: &str, valor: u32) -> Result<()> {
 
 /// Registra o servidor COM no escopo do usuário atual (HKCU).
 pub fn register_server() -> Result<()> {
+    let clsid_str = formatar_clsid();
     let dll_path = crate::utils::get_current_module_path()
         .unwrap_or_else(|_| PathBuf::from("officetab_rs.dll"));
     let dll_path_str = dll_path.to_string_lossy().to_string();
@@ -146,28 +166,25 @@ pub fn register_server() -> Result<()> {
         HKEY_CURRENT_USER,
         &format!("Software\\Classes\\{}\\CLSID", ADDIN_PROG_ID),
     )?);
-    definir_valor_string(k_progid_clsid.0, None, ADDIN_CLSID_STR)?;
+    definir_valor_string(k_progid_clsid.0, None, &clsid_str)?;
 
     // 2. Registrar CLSID em HKCU\Software\Classes\CLSID\{GUID}
     let k_clsid = RegKey(criar_chave(
         HKEY_CURRENT_USER,
-        &format!("Software\\Classes\\CLSID\\{}", ADDIN_CLSID_STR),
+        &format!("Software\\Classes\\CLSID\\{}", clsid_str),
     )?);
     definir_valor_string(k_clsid.0, None, ADDIN_DESC)?;
     definir_valor_string(k_clsid.0, Some("ProgID"), ADDIN_PROG_ID)?;
 
     let k_clsid_progid = RegKey(criar_chave(
         HKEY_CURRENT_USER,
-        &format!("Software\\Classes\\CLSID\\{}\\ProgID", ADDIN_CLSID_STR),
+        &format!("Software\\Classes\\CLSID\\{}\\ProgID", clsid_str),
     )?);
     definir_valor_string(k_clsid_progid.0, None, ADDIN_PROG_ID)?;
 
     let k_inproc = RegKey(criar_chave(
         HKEY_CURRENT_USER,
-        &format!(
-            "Software\\Classes\\CLSID\\{}\\InprocServer32",
-            ADDIN_CLSID_STR
-        ),
+        &format!("Software\\Classes\\CLSID\\{}\\InprocServer32", clsid_str),
     )?);
     definir_valor_string(k_inproc.0, None, &dll_path_str)?;
     definir_valor_string(k_inproc.0, Some("ThreadingModel"), "Apartment")?;
@@ -188,28 +205,36 @@ pub fn register_server() -> Result<()> {
     Ok(())
 }
 
+fn apagar_arvore_registro(subkey: &str) -> Result<()> {
+    const ERROR_FILE_NOT_FOUND: WIN32_ERROR = WIN32_ERROR(2);
+    const ERROR_PATH_NOT_FOUND: WIN32_ERROR = WIN32_ERROR(3);
+
+    let utf16: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr())) };
+    if status == WIN32_ERROR(0) || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND
+    {
+        Ok(())
+    } else {
+        Err(registry_error(status))
+    }
+}
+
 /// Remove as entradas do servidor COM e suplemento do Registro do Windows.
 pub fn unregister_server() -> Result<()> {
-    unsafe {
-        // Remover ProgID
-        let progid_sub = format!("Software\\Classes\\{}\0", ADDIN_PROG_ID);
-        let utf16: Vec<u16> = progid_sub.encode_utf16().collect();
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
+    let clsid_str = formatar_clsid();
 
-        // Remover CLSID
-        let clsid_sub = format!("Software\\Classes\\CLSID\\{}\0", ADDIN_CLSID_STR);
-        let utf16: Vec<u16> = clsid_sub.encode_utf16().collect();
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
+    // Remover ProgID
+    apagar_arvore_registro(&format!("Software\\Classes\\{}", ADDIN_PROG_ID))?;
 
-        // Remover dos aplicativos Office
-        for app in OFFICE_APPS {
-            let addin_sub = format!(
-                "Software\\Microsoft\\Office\\{}\\Addins\\{}\0",
-                app, ADDIN_PROG_ID
-            );
-            let utf16: Vec<u16> = addin_sub.encode_utf16().collect();
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
-        }
+    // Remover CLSID
+    apagar_arvore_registro(&format!("Software\\Classes\\CLSID\\{}", clsid_str))?;
+
+    // Remover dos aplicativos Office
+    for app in OFFICE_APPS {
+        apagar_arvore_registro(&format!(
+            "Software\\Microsoft\\Office\\{}\\Addins\\{}",
+            app, ADDIN_PROG_ID
+        ))?;
     }
 
     Ok(())

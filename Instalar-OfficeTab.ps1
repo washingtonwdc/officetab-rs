@@ -28,13 +28,38 @@ if (-not $DllPath) {
 Write-Host "=== Instalacao do Office Tab Pro (Rust) ===" -ForegroundColor Cyan
 
 # 1. Validar existencia do binario da DLL
-if (-not (Test-Path $DllPath)) {
+if ([string]::IsNullOrWhiteSpace($DllPath) -or -not (Test-Path -LiteralPath $DllPath)) {
     Write-Error "Arquivo DLL nao encontrado em '$DllPath'. Compile o projeto antes com 'cargo build --release'."
     exit 1
 }
 
-$FullPath = (Resolve-Path $DllPath).Path
+$FullPath = (Resolve-Path -LiteralPath $DllPath).Path
 Write-Host "[OK] DLL localizada: $FullPath" -ForegroundColor Green
+
+# Verificar arquitetura PE da DLL (x86 vs x64) e compatibilidade com o Office instalado
+try {
+    $bytes = [System.IO.File]::ReadAllBytes($FullPath)
+    if ($bytes.Length -ge 64) {
+        $peOffset = [BitConverter]::ToInt32($bytes, 60)
+        if ($peOffset -gt 0 -and ($peOffset + 6) -le $bytes.Length) {
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            $dllArch = switch ($machine) {
+                0x8664 { "x64" }
+                0x014c { "x86" }
+                0xAA64 { "ARM64" }
+                default { "desconhecida (0x$($machine.ToString('X4')))" }
+            }
+            Write-Host "[INFO] Arquitetura da DLL: $dllArch" -ForegroundColor Cyan
+
+            $c2rPlatform = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration" -Name "Platform" -ErrorAction SilentlyContinue).Platform
+            if ($c2rPlatform -and (($c2rPlatform -eq "x86" -and $dllArch -eq "x64") -or ($c2rPlatform -eq "x64" -and $dllArch -eq "x86"))) {
+                Write-Warning "Incompatibilidade de arquitetura detectada: Office instalado e '$c2rPlatform', mas a DLL e '$dllArch'. O suplemento nao carregara no Office."
+            }
+        }
+    }
+} catch {
+    Write-Warning "Nao foi possivel inspecionar a arquitetura PE da DLL: $_"
+}
 
 # Limpar chaves legadas com conflito se existirem no escopo do usuario
 Remove-Item -Path "HKCU:\Software\Classes\OfficeTabs.Connect" -Recurse -Force -ErrorAction SilentlyContinue
@@ -81,18 +106,20 @@ foreach ($App in $Aplicativos) {
     Write-Host "[OK] Suplemento registrado para Microsoft $App (LoadBehavior=3)" -ForegroundColor Green
 }
 
-# 5. Limpar entradas em Itens Desabilitados (Resiliency) do Office
-foreach ($App in $Aplicativos) {
-    $ResiliencyPath = "HKCU:\Software\Microsoft\Office\16.0\$App\Resiliency\DisabledItems"
-    if (Test-Path $ResiliencyPath) {
-        $props = Get-ItemProperty $ResiliencyPath
-        $props.PSObject.Properties | Where-Object { $_.Name -notin @("PSPath", "PSParentPath", "PSChildName", "PSDrive", "PSProvider") } | ForEach-Object {
-            $val = $_.Value
-            if ($val -is [byte[]]) {
-                $str = [System.Text.Encoding]::Unicode.GetString($val)
-                if ($str -match "officetab" -or $str -match "OfficeTabs") {
-                    Remove-ItemProperty -Path $ResiliencyPath -Name $_.Name -Force
-                    Write-Host "[OK] Removido da lista de Itens Desabilitados do Microsoft $App (ID $($_.Name))" -ForegroundColor Yellow
+# 5. Limpar entradas em Itens Desabilitados (Resiliency) do Office (versoes 14.0, 15.0 e 16.0)
+foreach ($VersaoOffice in @("14.0", "15.0", "16.0")) {
+    foreach ($App in $Aplicativos) {
+        $ResiliencyPath = "HKCU:\Software\Microsoft\Office\$VersaoOffice\$App\Resiliency\DisabledItems"
+        if (Test-Path $ResiliencyPath) {
+            $props = Get-ItemProperty $ResiliencyPath
+            $props.PSObject.Properties | Where-Object { $_.Name -notin @("PSPath", "PSParentPath", "PSChildName", "PSDrive", "PSProvider") } | ForEach-Object {
+                $val = $_.Value
+                if ($val -is [byte[]]) {
+                    $str = [System.Text.Encoding]::Unicode.GetString($val)
+                    if ($str -match "officetab" -or $str -match "OfficeTabs") {
+                        Remove-ItemProperty -Path $ResiliencyPath -Name $_.Name -Force
+                        Write-Host "[OK] Removido da lista de Itens Desabilitados do Microsoft $App $VersaoOffice (ID $($_.Name))" -ForegroundColor Yellow
+                    }
                 }
             }
         }

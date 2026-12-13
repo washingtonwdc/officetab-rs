@@ -6,13 +6,14 @@
 [![Rust](https://img.shields.io/badge/Feito_com-Rust_2024-orange.svg)](https://www.rust-lang.org/)
 [![Plataforma](https://img.shields.io/badge/Plataforma-Windows_10_%7C_11_(x64)-lightgrey.svg)](https://www.microsoft.com/windows)
 [![Microsoft Office](https://img.shields.io/badge/Office-2016_%7C_2019_%7C_2021_%7C_365-green.svg)](https://www.office.com/)
-[![Versão](https://img.shields.io/badge/Vers%C3%A3o-0.3.0-brightgreen.svg)](Cargo.toml)
+[![Versão](https://img.shields.io/badge/Vers%C3%A3o-0.3.1-brightgreen.svg)](Cargo.toml)
 
 ---
 
 ## Sumário
 
 - [Visão Geral](#-visão-geral)
+- [Novidades da v0.3.1](#-novidades-da-v031)
 - [Principais Recursos](#-principais-recursos)
 - [Suíte Microsoft Office Suportada](#-suíte-microsoft-office-suportada)
 - [Atalhos e Interações](#-atalhos-e-interações)
@@ -28,6 +29,16 @@
 ## 📌 Visão Geral
 
 O **OfficeTab-rs** é um suplemento COM (*in-process DLL*) escrito 100% em **Rust** sobre as APIs nativas Win32 (`windows-rs`), projetado para transformar a navegação entre documentos no Microsoft Office em uma experiência fluida ao estilo navegador — com alto desempenho, renderização GDI com *double-buffering* (zero *flicker*), segurança de memória e integração nativa via COM (`IDispatch`).
+
+---
+
+## 🆕 Novidades da v0.3.1
+
+- **Novo Configurador Windows 11 Fluent Design (`officetab-config.exe`):** interface redesenhada com barra lateral (*sidebar*), alternância entre modo claro e escuro, *toggle switches* modernos, pré-visualização ao vivo fiel ao tema, suporte dinâmico a múltiplos monitores/DPI (`WM_DPICHANGED`) e navegação por teclado (`IsDialogMessageW`).
+- **Recarregamento em Tempo Real no Office:** ao salvar ou importar configurações no painel, todas as janelas abertas do Office recebem `WM_OFFICETAB_RECARREGAR` e aplicam imediatamente o novo tema, estilo e fonte sem reiniciar o aplicativo.
+- **5 Estilos Visuais de Abas:** escolha entre **Chrome** (arredondado moderno), **Fluent** (elevado com destaque), **Glass 3D** (profundidade adaptativa para temas claros e escuros), **Clássico** (retangular tradicional) e **Minimalista** (linha inferior limpa), com recorte `SetWindowRgn` alinhado ao estilo selecionado.
+- **Adaptação Automática ao Modo Escuro do Office:** detecção automática da Ribbon escura do Office para garantir contraste perfeito de texto, bordas e botão `+` mesmo quando um tema claro está selecionado.
+- **Estabilidade COM, Win32 e Persistência:** guards RAII para `VARIANT` (`VariantClear`), `HKEY` (`RegCloseKey`) e `LoadLibraryW`/`FreeLibrary`, escrita atômica de arquivos JSON portáteis, sincronização completa de favoritos no Registro e validação de arquitetura PE no instalador.
 
 ---
 
@@ -89,9 +100,9 @@ O registro COM ativa automaticamente o suplemento (`OfficeTabRs.Connect`, `LoadB
 ## 🚀 Instalação
 
 ### Opção 1: Instalador Gráfico Windows (Recomendado)
-Execute o instalador Inno Setup disponível em [`installers/OfficeTab-rs-Setup-latest.exe`](installers/OfficeTab-rs-Setup-latest.exe):
-- Instala a DLL COM x64 (`officetab_rs.dll`) e o configurador (`officetab-config.exe`).
-- Registra o suplemento automaticamente nos 7 aplicativos do Office.
+Execute o instalador Inno Setup (`dist\OfficeTab-rs-Setup-v0.3.1.exe` ou [`installers/OfficeTab-rs-Setup-latest.exe`](installers/OfficeTab-rs-Setup-latest.exe)):
+- Instala a DLL COM x64 (`officetab_rs.dll`), o configurador (`officetab-config.exe`) e o ícone oficial (`officetab-config.ico`).
+- Registra o suplemento automaticamente nos 7 aplicativos do Office e limpa entradas antigas em *Itens Desabilitados (Resiliency)*.
 
 ### Opção 2: Script em 1 Clique (`Instalar.bat` / PowerShell)
 ```powershell
@@ -130,7 +141,10 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 
 # Gerar binários otimizados de produção (target\release\officetab_rs.dll e officetab-config.exe)
-cargo build --release
+cargo build --release --lib --bin officetab-config
+
+# Gerar o instalador gráfico Windows com Inno Setup 6 (saída em dist\OfficeTab-rs-Setup-v0.3.1.exe)
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
 ---

@@ -399,6 +399,9 @@ impl TabControl {
             let hfont = GetStockObject(DEFAULT_GUI_FONT);
             if !hfont.is_invalid() {
                 let _ = SendMessageW(self.hwnd, WM_SETFONT, WPARAM(hfont.0 as usize), LPARAM(1));
+                if let Some(old_font) = self.font.take() {
+                    let _ = DeleteObject(old_font);
+                }
             }
         }
     }

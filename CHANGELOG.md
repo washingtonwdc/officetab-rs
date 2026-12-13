@@ -2,6 +2,28 @@
 
 Todas as alterações notáveis deste projeto estão documentadas neste arquivo, seguindo o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.3.1] - 2026-12-13
+
+### Adicionado
+- **Configurador Moderno Windows 11 Fluent Design (`config_main.rs`):** interface com barra lateral (*sidebar*), modo claro/escuro, *toggle switches*, pré-visualização ao vivo dos 5 estilos de abas, suporte a `WM_DPICHANGED`, ajuste automático à área de trabalho (`SPI_GETWORKAREA`) e navegação por teclado (`IsDialogMessageW`).
+- **Recarregamento em Tempo Real:** `officetab-config.exe` notifica as janelas abertas do Office (`WM_OFFICETAB_RECARREGAR`) ao salvar ou importar configurações, atualizando tema, fonte, altura e região transparente instantaneamente.
+- **5 Estilos de Abas Completos:** suporte consistente a **Chrome**, **Fluent**, **Glass 3D**, **Clássico** e **Minimalista** tanto no add-in (`tab_manager.rs`) quanto na pré-visualização (`config_main.rs`), com recorte `SetWindowRgn` alinhado ao estilo ativo.
+- **Adaptação Automática ao Modo Escuro do Office:** leitura da cor real da Ribbon (`ULTIMA_COR_OFFICE`) para ajustar contraste de texto, abas e botão `+` quando o Office está em modo escuro.
+- **Instalador e Ícone Oficial:** `installer.iss` e `officetab-config.manifest` atualizados para `0.3.1`, incluindo `officetab-config.ico` como ícone do instalador, desinstalador e atalhos.
+
+### Corrigido
+- **COM, Subclassing e Win32 (`com_addin_simple.rs`, `subclass.rs`, `implementation.rs`, `utils.rs`, `registry_simple.rs`, `lib.rs`):**
+  - Guard RAII `VariantGuard` (`VariantClear`) eliminando vazamentos de `BSTR` e `IDispatch` em retornos antecipados.
+  - Remoção da condição `count == 1` em `fechar_documento_com` / `renomear_e_salvar_documento_com` e leitura completa de `BSTR` via `SysStringLen`.
+  - Contabilização de `FabricaSuplemento` em `OBJETOS_ATIVOS`, decremento após `drop` em `addin_release` e liberação de `OFFICE_APP_DISPATCH` em `addin_on_begin_shutdown`.
+  - Correção de `unsubclass_all` (liberação de lock antes de `RemoveWindowSubclass` + validação de thread/janela) e fallback de DPI (`GetDeviceCaps`).
+- **UI e GDI (`tab_manager.rs`, `tab_control.rs`, `config_main.rs`):**
+  - Aplicação das flags `mouse_wheel_scroll` e `drag_drop_reorder` em runtime; fonte da aba ativa respeitando `theme.font_name` e `theme.font_size`; contraste garantido em temas com `bar_background` escuro (ex.: *Excel Emerald*).
+  - Limpeza de `self.font.take()` no fallback de `aplicar_fonte_tema` e `FreeLibrary` após `LoadLibraryW` em `config_main.rs`.
+- **Persistência, Licença e Scripts (`persistence.rs`, `license.rs`, `Instalar-OfficeTab.ps1`, `Configurar.bat`):**
+  - Wrappers RAII `RegKeyGuard` (`RegCloseKey`), abertura `KEY_READ` em `load_config` / `load_license_from_registry`, leitura dinâmica com retry em `ERROR_MORE_DATA`, escrita atômica de arquivos JSON e sincronização/limpeza de `Favorites`.
+  - Verificação de `$DllPath` vazio, checagem de arquitetura PE (x86/x64) e limpeza de `Resiliency\DisabledItems` nas versões `14.0`, `15.0` e `16.0` em `Instalar-OfficeTab.ps1`.
+
 ## [0.3.0] - 2026-12-11
 
 ### Adicionado

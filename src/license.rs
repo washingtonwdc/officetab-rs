@@ -21,10 +21,11 @@
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Foundation::WIN32_ERROR;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_OPEN_CREATE_OPTIONS, REG_SAM_FLAGS, REG_SZ,
-    RRF_RT_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
+    RRF_RT_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW,
+    RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::{PCWSTR, Result};
 
@@ -206,7 +207,8 @@ impl LicenseInfo {
         serde_json::from_str(json)
     }
 
-    /// Valida uma chave no formato unificado (suporta formato clássico e formato `XXXX-XXXX-XXXX-XXXX`).
+    /// Valida uma chave no formato legado `<NOME>#<QUANTIDADE>#<TIMESTAMP_HEX>#<HMAC_HEX>`.
+    /// Para chaves empresariais `XXXX-XXXX-XXXX-XXXX`, utilize `validate_offline_key` com o nome do licenciado.
     pub fn validate_key(key: &str, secret: &[u8]) -> std::result::Result<(String, u32), String> {
         let clean = key.trim();
         if clean.contains('#') {
@@ -409,7 +411,20 @@ pub fn validate_offline_key(
 // Persistência no Registro do Windows
 // ---------------------------------------------------------------------------
 
-fn create_reg_key(subkey: &str) -> Result<HKEY> {
+/// Wrapper RAII para garantir fechamento automático de `HKEY` ao sair de escopo.
+struct RegKeyGuard(HKEY);
+
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+fn create_reg_key(subkey: &str) -> Result<RegKeyGuard> {
     unsafe {
         let subkey_utf16: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
         let mut hkey_result = HKEY::default();
@@ -430,7 +445,41 @@ fn create_reg_key(subkey: &str) -> Result<HKEY> {
             return Err(registry_error(status));
         }
 
-        Ok(hkey_result)
+        Ok(RegKeyGuard(hkey_result))
+    }
+}
+
+/// Abre uma chave de registro existente apenas para leitura (`KEY_READ`).
+fn open_reg_key_read(subkey: &str) -> Result<RegKeyGuard> {
+    unsafe {
+        let subkey_utf16: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hkey_result = HKEY::default();
+
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_utf16.as_ptr()),
+            0,
+            REG_SAM_FLAGS(0x00020019), // KEY_READ
+            &mut hkey_result,
+        );
+
+        if status != WIN32_ERROR(0) {
+            return Err(registry_error(status));
+        }
+
+        Ok(RegKeyGuard(hkey_result))
+    }
+}
+
+/// Remove um valor do registro, ignorando caso já não exista.
+fn delete_reg_value(hkey: HKEY, name: &str) -> Result<()> {
+    unsafe {
+        let name_utf16: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let status = RegDeleteValueW(hkey, PCWSTR(name_utf16.as_ptr()));
+        if status != WIN32_ERROR(0) && status != ERROR_FILE_NOT_FOUND {
+            return Err(registry_error(status));
+        }
+        Ok(())
     }
 }
 
@@ -480,31 +529,60 @@ fn set_reg_dword(hkey: HKEY, name: &str, value: u32) -> Result<()> {
     }
 }
 
+/// Lê um valor string do registro alocando dinamicamente o tamanho necessário.
 fn get_reg_str(hkey: HKEY, name: &str) -> Result<String> {
     unsafe {
         let name_utf16: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut buffer = vec![0u16; 512];
-        let mut size = (buffer.len() * 2) as u32;
 
-        let status = RegGetValueW(
-            hkey,
-            PCWSTR::null(),
-            PCWSTR(name_utf16.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buffer.as_mut_ptr() as *mut _),
-            Some(&mut size),
-        );
+        for _ in 0..3 {
+            let mut size = 0u32;
 
-        if status != WIN32_ERROR(0) {
-            return Err(registry_error(status));
+            let status = RegGetValueW(
+                hkey,
+                PCWSTR::null(),
+                PCWSTR(name_utf16.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut size),
+            );
+
+            if status != WIN32_ERROR(0) {
+                return Err(registry_error(status));
+            }
+            if size == 0 {
+                return Ok(String::new());
+            }
+
+            let u16_len = (size as usize).div_ceil(2);
+            let mut buffer = vec![0u16; u16_len];
+            let mut read_size = (buffer.len() * 2) as u32;
+
+            let status = RegGetValueW(
+                hkey,
+                PCWSTR::null(),
+                PCWSTR(name_utf16.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buffer.as_mut_ptr() as *mut _),
+                Some(&mut read_size),
+            );
+
+            if status == ERROR_MORE_DATA {
+                continue;
+            }
+            if status != WIN32_ERROR(0) {
+                return Err(registry_error(status));
+            }
+
+            let len = (read_size as usize / 2).min(buffer.len());
+            buffer.truncate(len);
+            return Ok(String::from_utf16_lossy(&buffer)
+                .trim_end_matches('\0')
+                .to_string());
         }
 
-        let len = (size as usize / 2).min(buffer.len());
-        buffer.truncate(len);
-        Ok(String::from_utf16_lossy(&buffer)
-            .trim_end_matches('\0')
-            .to_string())
+        Err(registry_error(ERROR_MORE_DATA))
     }
 }
 
@@ -536,86 +614,87 @@ fn get_reg_dword(hkey: HKEY, name: &str) -> Result<u32> {
 pub fn save_license_to_registry(info: &LicenseInfo) -> Result<()> {
     let k = create_reg_key(REG_LICENSE_PATH)?;
     set_reg_dword(
-        k,
+        k.0,
         "InstallTimeLow",
         (info.install_timestamp & 0xFFFFFFFF) as u32,
     )?;
     set_reg_dword(
-        k,
+        k.0,
         "InstallTimeHigh",
         ((info.install_timestamp >> 32) & 0xFFFFFFFF) as u32,
     )?;
     set_reg_dword(
-        k,
+        k.0,
         "CheckTimeLow",
         (info.check_timestamp & 0xFFFFFFFF) as u32,
     )?;
     set_reg_dword(
-        k,
+        k.0,
         "CheckTimeHigh",
         ((info.check_timestamp >> 32) & 0xFFFFFFFF) as u32,
     )?;
-    set_reg_dword(k, "Quantity", info.quantity)?;
-    set_reg_dword(k, "ClockTampered", info.clock_tampered as u32)?;
+    set_reg_dword(k.0, "Quantity", info.quantity)?;
+    set_reg_dword(k.0, "ClockTampered", info.clock_tampered as u32)?;
 
     if let Some(key) = &info.license_key {
-        let _ = set_reg_str(k, "Key", key);
+        set_reg_str(k.0, "Key", key)?;
+    } else {
+        delete_reg_value(k.0, "Key")?;
     }
     if let Some(name) = &info.licensee_name {
-        let _ = set_reg_str(k, "Licensee", name);
+        set_reg_str(k.0, "Licensee", name)?;
+    } else {
+        delete_reg_value(k.0, "Licensee")?;
     }
 
-    if let Ok(json_state) = serde_json::to_string(&info.state) {
-        let _ = set_reg_str(k, "StateJson", &json_state);
-    }
+    let json_state = serde_json::to_string(&info.state).map_err(|e| {
+        windows::core::Error::new(
+            windows::core::HRESULT(0x80004005u32 as i32),
+            format!("JSON error: {}", e),
+        )
+    })?;
+    set_reg_str(k.0, "StateJson", &json_state)?;
 
-    unsafe {
-        let _ = RegCloseKey(k);
-    }
     Ok(())
 }
 
-/// Carrega o estado de licença do Registro do Windows (ou inicializa trial se inexistente).
+/// Carrega o estado de licença do Registro do Windows (ou inicializa FreeEdition se inexistente).
 pub fn load_license_from_registry() -> LicenseInfo {
-    if let Ok(k) = create_reg_key(REG_LICENSE_PATH) {
-        let mut info = LicenseInfo::new_trial();
+    if let Ok(k) = open_reg_key_read(REG_LICENSE_PATH) {
+        let mut info = LicenseInfo::default();
         let mut has_data = false;
 
-        let install_low = get_reg_dword(k, "InstallTimeLow");
-        let install_high = get_reg_dword(k, "InstallTimeHigh");
+        let install_low = get_reg_dword(k.0, "InstallTimeLow");
+        let install_high = get_reg_dword(k.0, "InstallTimeHigh");
         if let (Ok(low), Ok(high)) = (install_low, install_high) {
             info.install_timestamp = ((high as u64) << 32) | (low as u64);
             info.install_ole_date = unix_to_ole_date(info.install_timestamp);
             has_data = true;
         }
 
-        let check_low = get_reg_dword(k, "CheckTimeLow");
-        let check_high = get_reg_dword(k, "CheckTimeHigh");
+        let check_low = get_reg_dword(k.0, "CheckTimeLow");
+        let check_high = get_reg_dword(k.0, "CheckTimeHigh");
         if let (Ok(low), Ok(high)) = (check_low, check_high) {
             info.check_timestamp = ((high as u64) << 32) | (low as u64);
             info.check_ole_date = unix_to_ole_date(info.check_timestamp);
         }
 
-        if let Ok(qty) = get_reg_dword(k, "Quantity") {
+        if let Ok(qty) = get_reg_dword(k.0, "Quantity") {
             info.quantity = qty;
         }
-        if let Ok(tamp) = get_reg_dword(k, "ClockTampered") {
+        if let Ok(tamp) = get_reg_dword(k.0, "ClockTampered") {
             info.clock_tampered = tamp != 0;
         }
-        if let Ok(key) = get_reg_str(k, "Key") {
+        if let Ok(key) = get_reg_str(k.0, "Key") {
             info.license_key = Some(key);
         }
-        if let Ok(name) = get_reg_str(k, "Licensee") {
+        if let Ok(name) = get_reg_str(k.0, "Licensee") {
             info.licensee_name = Some(name);
         }
-        if let Ok(state_json) = get_reg_str(k, "StateJson")
+        if let Ok(state_json) = get_reg_str(k.0, "StateJson")
             && let Ok(state) = serde_json::from_str(&state_json)
         {
             info.state = state;
-        }
-
-        unsafe {
-            let _ = RegCloseKey(k);
         }
 
         if has_data {

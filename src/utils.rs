@@ -30,19 +30,41 @@ pub fn init_com() -> Result<()> {
     Ok(())
 }
 
-/// Obtém o DPI associado à janela informada.
+/// Obtém o DPI associado à janela informada, com cache de `GetDpiForWindow` e fallback via GDI.
 pub fn get_dpi_for_window(hwnd: HWND) -> u32 {
+    use std::sync::OnceLock;
+    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
+
+    type GetDpiFn = unsafe extern "system" fn(HWND) -> u32;
+    static GET_DPI_FN: OnceLock<Option<GetDpiFn>> = OnceLock::new();
+
     unsafe {
-        if let Ok(user32) = GetModuleHandleW(w!("user32.dll"))
-            && let Some(proc) = GetProcAddress(user32, s!("GetDpiForWindow"))
+        let func_opt = GET_DPI_FN.get_or_init(|| {
+            GetModuleHandleW(w!("user32.dll"))
+                .ok()
+                .and_then(|user32| GetProcAddress(user32, s!("GetDpiForWindow")))
+                .map(|proc| std::mem::transmute::<_, GetDpiFn>(proc))
+        });
+
+        if let Some(func) = func_opt
+            && !hwnd.0.is_null()
         {
-            type GetDpiFn = unsafe extern "system" fn(HWND) -> u32;
-            let func: GetDpiFn = std::mem::transmute(proc);
             let dpi = func(hwnd);
             if dpi > 0 {
                 return dpi;
             }
         }
+
+        // Fallback para DPI do contexto gráfico da janela ou da tela
+        let hdc = GetDC(hwnd);
+        if !hdc.is_invalid() {
+            let dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+            let _ = ReleaseDC(hwnd, hdc);
+            if dpi > 0 {
+                return dpi as u32;
+            }
+        }
+
         96 // 96 DPI padrão (escala de 100%)
     }
 }
@@ -69,14 +91,21 @@ pub fn get_current_module_path() -> Result<PathBuf> {
         )?;
 
         let mut buffer = vec![0u16; 1024];
-        let len = GetModuleFileNameW(hmodule, &mut buffer);
-        if len == 0 {
-            return Err(windows::core::Error::from_win32());
+        loop {
+            let len = GetModuleFileNameW(hmodule, &mut buffer);
+            if len == 0 {
+                return Err(windows::core::Error::from_win32());
+            }
+            if (len as usize) < buffer.len() {
+                buffer.truncate(len as usize);
+                let caminho_str = String::from_utf16_lossy(&buffer);
+                return Ok(PathBuf::from(caminho_str));
+            }
+            if buffer.len() >= 32768 {
+                return Err(windows::core::Error::from_win32());
+            }
+            buffer.resize(buffer.len() * 2, 0);
         }
-
-        buffer.truncate(len as usize);
-        let caminho_str = String::from_utf16_lossy(&buffer);
-        Ok(PathBuf::from(caminho_str))
     }
 }
 

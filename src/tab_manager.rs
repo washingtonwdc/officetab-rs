@@ -28,13 +28,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CombineRgn,
-    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreatePolygonRgn,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
     DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, FillRect, GetDC, GetPixel, HDC,
-    HGDIOBJ, HRGN, InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon, RGN_OR, ReleaseDC,
+    HGDIOBJ, HRGN, InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RGN_OR, ReleaseDC,
     RoundRect, SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn,
-    TRANSPARENT, UpdateWindow, WINDING,
+    TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -546,6 +546,7 @@ pub struct EstadoJanela {
     pub ult_y_ribbon: i32,
     pub ult_y_doc: i32,
     pub ult_x_doc: i32,
+    pub ult_altura_barra: i32,
 }
 
 unsafe impl Send for EstadoJanela {}
@@ -848,6 +849,7 @@ impl TabManager {
                 ult_y_ribbon: 0,
                 ult_y_doc: 0,
                 ult_x_doc: 0,
+                ult_altura_barra: 0,
             },
         );
 
@@ -1089,10 +1091,11 @@ impl TabManager {
                 let _ = ShowWindow(tab.hwnd, SW_SHOW);
             }
 
-            // Obter altura da barra escalonada por DPI e configurações de fonte
+            // Obter altura da barra escalonada por DPI e configurações de fonte/estilo
             let altura_barra = self.obter_altura_barra(hwnd);
             let font_name = self.config.theme.font_name.clone();
             let font_size = self.config.theme.font_size;
+            let estilo_tema = self.config.theme.style;
             let janelas_gerenciadas: Vec<isize> = self.estados.keys().copied().collect();
 
             let estado = match self.estados.get_mut(&(hwnd.0 as isize)) {
@@ -1116,7 +1119,8 @@ impl TabManager {
 
             let layout_mudou = largura_cliente != estado.ult_largura
                 || altura_cliente != estado.ult_altura
-                || y_ribbon != estado.ult_y_ribbon;
+                || y_ribbon != estado.ult_y_ribbon
+                || altura_barra != estado.ult_altura_barra;
 
             // Criar controle de abas se ainda não existir
             let mut tab_recem_criado = false;
@@ -1139,6 +1143,7 @@ impl TabManager {
                         estado.ult_largura = largura_cliente;
                         estado.ult_altura = altura_cliente;
                         estado.ult_y_ribbon = y_ribbon;
+                        estado.ult_altura_barra = altura_barra;
                         tab_recem_criado = true;
                     }
                     Err(e) => {
@@ -1151,7 +1156,8 @@ impl TabManager {
                 estado.ult_largura = largura_cliente;
                 estado.ult_altura = altura_cliente;
                 estado.ult_y_ribbon = y_ribbon;
-                aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
+                estado.ult_altura_barra = altura_barra;
+                aplicar_regiao_transparente_abas(tab.hwnd, app_tipo, estilo_tema);
             }
 
             // Manter o TabControl no topo da Z-order sem disparar UpdateWindow dentro do lock
@@ -1309,16 +1315,16 @@ impl TabManager {
 
                     estado.doc_hwnds = novos_hwnds;
                     estado.titulos_cache = novos_titulos;
-                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
+                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo, estilo_tema);
                     tab.repaint();
                 } else if let Some(pos) = estado.doc_hwnds.iter().position(|&h| h == hwnd)
                     && tab.get_selected_tab() != pos as i32
                 {
                     let _ = tab.set_selected_tab(pos as i32);
-                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
+                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo, estilo_tema);
                     tab.repaint();
                 } else if tab_recem_criado || layout_mudou {
-                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo);
+                    aplicar_regiao_transparente_abas(tab.hwnd, app_tipo, estilo_tema);
                 }
             }
 
@@ -1523,14 +1529,33 @@ impl TabManager {
                 let _ = DeleteObject(pen);
             };
 
+            let cor_e_escura = |rgb: u32| -> bool {
+                let (r, g, b) = crate::theme::Theme::rgb_to_components(rgb);
+                (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 140
+            };
+            let cr_office = ULTIMA_COR_OFFICE.load(Ordering::Relaxed);
+            let cor_fundo_real = if cr_office != u32::MAX {
+                ((cr_office & 0xFF) << 16) | (cr_office & 0x00FF00) | ((cr_office >> 16) & 0xFF)
+            } else {
+                theme.bar_background
+            };
+            let office_escuro = cor_e_escura(cor_fundo_real);
+            let tema_claro = !cor_e_escura(theme.bar_background);
+            let usar_paleta_app = self.config.general.adaptive_theme_by_app
+                || self.config.theme.name.eq_ignore_ascii_case("Light");
+
             if is_plus {
                 // -----------------------------------------------------------
                 // Botão "+" (Novo Documento) compacto no estilo do aplicativo
                 // -----------------------------------------------------------
-                let (bg_color, plus_border, text_color) = if app_tipo == TipoAppOffice::Excel {
+                let (bg_color, plus_border, text_color) = if app_tipo == TipoAppOffice::Excel && usar_paleta_app {
                     let bg = if hot { 0x002D333B } else { 0x001C2126 };
                     let fg = if hot { 0x00FFFFFF } else { 0x00EAECEE };
                     (bg, bg, fg)
+                } else if office_escuro && tema_claro {
+                    // Adapta automaticamente o botão "+" para Office em Modo Escuro
+                    let bg = if hot { 0x003D4249 } else { 0x002D3035 };
+                    (bg, 0x004A4F57, 0x00FFFFFF)
                 } else {
                     let bg = if hot {
                         theme.hover_tab_bg
@@ -1572,7 +1597,29 @@ impl TabManager {
                     .unwrap_or(0);
                 let cor_etiqueta = self.tab_colors.get(&doc_key).copied();
 
-                let (bg_color, border_rgb, border_w, text_color) = if let Some(tag_cor) = cor_etiqueta {
+                let bar_escura = office_escuro;
+                let line_accent = if bar_escura && cor_e_escura(accent_color) {
+                    0x00FFFFFF
+                } else {
+                    accent_color
+                };
+                let borda_efetiva = if office_escuro && tema_claro {
+                    0x0042464D
+                } else {
+                    theme.tab_border
+                };
+
+                let tem_caixa = match theme.style {
+                    crate::theme::TabStyle::Chrome | crate::theme::TabStyle::Edge => {
+                        selected || hot || cor_etiqueta.is_some()
+                    }
+                    crate::theme::TabStyle::RightAngle | crate::theme::TabStyle::LeftRounded => {
+                        true
+                    }
+                    crate::theme::TabStyle::RightRounded => hot || cor_etiqueta.is_some(),
+                };
+
+                let (bg_color, _border_rgb, _border_w, raw_text_color) = if let Some(tag_cor) = cor_etiqueta {
                     if selected {
                         (
                             escurecer_cor(tag_cor, 25),
@@ -1595,7 +1642,7 @@ impl TabManager {
                             0x00252423,
                         )
                     }
-                } else if app_tipo == TipoAppOffice::Excel {
+                } else if app_tipo == TipoAppOffice::Excel && usar_paleta_app {
                     // Estilo idêntico às abas de planilha nativas do Excel:
                     // ativa branca com sublinhado verde na base; inativas escuras com divisor '|'
                     if selected {
@@ -1604,6 +1651,15 @@ impl TabManager {
                         (0x002D333B, 0x002D333B, 1, 0x00FFFFFF)
                     } else {
                         (0x001C2126, 0x001C2126, 1, 0x00EAECEE)
+                    }
+                } else if office_escuro && tema_claro {
+                    // Office em Modo Escuro usando tema claro: adapta caixas e textos para alto contraste
+                    if selected {
+                        (0x002D3035, 0x0042464D, dpi_scale(2).clamp(1, 2), 0x00FFFFFF)
+                    } else if hot {
+                        (0x0026292E, 0x0042464D, 1, 0x00FFFFFF)
+                    } else {
+                        (0x001E2126, 0x0042464D, 1, 0x00E0E4E8)
                     }
                 } else if selected {
                     (
@@ -1623,16 +1679,29 @@ impl TabManager {
                     )
                 };
 
+                let text_color = if !tem_caixa {
+                    // Aba sem caixa de fundo: garante alto contraste sobre a cor real da barra do Office
+                    if bar_escura {
+                        if selected { 0x00FFFFFF } else { 0x00E0E4E8 }
+                    } else if selected {
+                        0x001A1A1A
+                    } else {
+                        0x00444746
+                    }
+                } else {
+                    raw_text_color
+                };
+
                 match theme.style {
                     crate::theme::TabStyle::Chrome => {
                         if selected || hot || cor_etiqueta.is_some() {
-                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, borda_efetiva, 1);
                         } else {
                             let div_pad = dpi_scale(6);
                             let pen_d = CreatePen(
                                 PS_SOLID,
                                 1,
-                                COLORREF(crate::theme::Theme::to_colorref(theme.tab_border)),
+                                COLORREF(crate::theme::Theme::to_colorref(borda_efetiva)),
                             );
                             let old_pd = SelectObject(draw.hdc, pen_d);
                             let _ = RoundRect(
@@ -1664,15 +1733,15 @@ impl TabManager {
                                 escurecer_cor(theme.bar_background, 18),
                                 1,
                             );
-                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, borda_efetiva, 1);
                         } else if hot || cor_etiqueta.is_some() {
-                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, borda_efetiva, 1);
                         } else {
                             let div_pad = dpi_scale(6);
                             let pen_d = CreatePen(
                                 PS_SOLID,
                                 1,
-                                COLORREF(crate::theme::Theme::to_colorref(theme.tab_border)),
+                                COLORREF(crate::theme::Theme::to_colorref(borda_efetiva)),
                             );
                             let old_pd = SelectObject(draw.hdc, pen_d);
                             let _ = RoundRect(
@@ -1689,8 +1758,17 @@ impl TabManager {
                         }
                     }
                     crate::theme::TabStyle::RightAngle => {
-                        // Glass 3D (Vidro Fosco): halo sutil de cor e brilho especular
-                        let glass_bg = if selected {
+                        // Glass 3D (Vidro Fosco): adapta halo ao brilho do fundo real (Office claro ou escuro)
+                        let tema_escuro = office_escuro;
+                        let glass_bg = if tema_escuro {
+                            if selected {
+                                crate::theme::Theme::interpolate_color(bg_color, accent_color, 0.25)
+                            } else if hot {
+                                crate::theme::Theme::interpolate_color(bg_color, accent_color, 0.16)
+                            } else {
+                                crate::theme::Theme::lighten(bg_color, 0.08)
+                            }
+                        } else if selected {
                             misturar_com_branco(accent_color, 0.86)
                         } else if hot {
                             misturar_com_branco(accent_color, 0.90)
@@ -1698,15 +1776,24 @@ impl TabManager {
                             misturar_com_branco(bg_color, 0.35)
                         };
                         let glass_border = if selected {
-                            misturar_com_branco(accent_color, 0.55)
+                            if tema_escuro {
+                                accent_color
+                            } else {
+                                misturar_com_branco(accent_color, 0.55)
+                            }
                         } else {
                             theme.tab_border
                         };
                         desenhar_forma_aba(draw.hdc, pill_rc, glass_bg, glass_border, 1);
+                        let spec_cor = if tema_escuro {
+                            crate::theme::Theme::lighten(glass_bg, 0.22)
+                        } else {
+                            0x00FFFFFF
+                        };
                         let spec_pen = CreatePen(
                             PS_SOLID,
                             1,
-                            COLORREF(crate::theme::Theme::to_colorref(0x00FFFFFF)),
+                            COLORREF(crate::theme::Theme::to_colorref(spec_cor)),
                         );
                         let old_sp = SelectObject(draw.hdc, spec_pen);
                         let _ = RoundRect(
@@ -1723,15 +1810,20 @@ impl TabManager {
                     }
                     crate::theme::TabStyle::LeftRounded => {
                         // Clássico (Retangular): bordas definidas + faixa de destaque no topo da aba ativa
-                        desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                        desenhar_forma_aba(draw.hdc, pill_rc, bg_color, borda_efetiva, 1);
                         if selected {
+                            let classic_accent = if cor_e_escura(bg_color) && cor_e_escura(accent_color) {
+                                0x00FFFFFF
+                            } else {
+                                accent_color
+                            };
                             let line_h = dpi_scale(3).max(2);
                             let top_brush =
-                                CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(accent_color)));
+                                CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(classic_accent)));
                             let pen_t = CreatePen(
                                 PS_SOLID,
                                 1,
-                                COLORREF(crate::theme::Theme::to_colorref(accent_color)),
+                                COLORREF(crate::theme::Theme::to_colorref(classic_accent)),
                             );
                             let old_pt = SelectObject(draw.hdc, pen_t);
                             let old_bt = SelectObject(draw.hdc, top_brush);
@@ -1759,11 +1851,11 @@ impl TabManager {
                             let line_h = dpi_scale(3).max(2);
                             let line_pad = dpi_scale(4);
                             let bot_brush =
-                                CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(accent_color)));
+                                CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(line_accent)));
                             let pen_b = CreatePen(
                                 PS_SOLID,
                                 1,
-                                COLORREF(crate::theme::Theme::to_colorref(accent_color)),
+                                COLORREF(crate::theme::Theme::to_colorref(line_accent)),
                             );
                             let old_pb = SelectObject(draw.hdc, pen_b);
                             let old_bb = SelectObject(draw.hdc, bot_brush);
@@ -1785,8 +1877,8 @@ impl TabManager {
                 }
 
                 // Detalhes nativos das abas de planilha do Excel:
-                // linha verde na base da aba ativa e divisor '|' à direita nas inativas
-                if app_tipo == TipoAppOffice::Excel && cor_etiqueta.is_none() {
+                // linha verde na base da aba ativa e divisor '|' à direita nas inativas (quando paleta adaptativa ativa)
+                if app_tipo == TipoAppOffice::Excel && cor_etiqueta.is_none() && usar_paleta_app {
                     if selected {
                         let line_h = dpi_scale(3).max(2);
                         let line_pad = dpi_scale(6);
@@ -1951,8 +2043,18 @@ impl TabManager {
                 );
 
                 let hfont_titulo = if selected {
+                    let dpi = crate::utils::get_dpi_for_window(draw.hdr.hwndFrom);
+                    let dpi_eff = if dpi > 0 { dpi } else { 96 } as i32;
+                    let tamanho_pt = theme.font_size.max(8) as i32;
+                    let altura_px = -((tamanho_pt * dpi_eff) / 72);
+                    let nome_fonte = if theme.font_name.trim().is_empty() {
+                        "Segoe UI"
+                    } else {
+                        theme.font_name.as_str()
+                    };
+                    let font_w: Vec<u16> = nome_fonte.encode_utf16().chain(std::iter::once(0)).collect();
                     CreateFontW(
-                        -dpi_scale(12).max(10),
+                        altura_px,
                         0,
                         0,
                         0,
@@ -1965,7 +2067,7 @@ impl TabManager {
                         CLIP_DEFAULT_PRECIS.0 as u32,
                         CLEARTYPE_QUALITY.0 as u32,
                         (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-                        w!("Segoe UI"),
+                        PCWSTR(font_w.as_ptr()),
                     )
                 } else {
                     windows::Win32::Graphics::Gdi::HFONT::default()
@@ -2681,6 +2783,9 @@ impl TabManager {
 
     /// Trata a rolagem da roda do mouse (Mouse Wheel) sobre a barra de abas, alternando para aba anterior ou seguinte.
     pub fn tratar_mousewheel(&mut self, hwnd_tab: HWND, delta: i16) {
+        if !self.config.general.mouse_wheel_scroll {
+            return;
+        }
         let mut transicao: Option<(HWND, HWND)> = None;
         for estado in self.estados.values() {
             if let Some(ref tab) = estado.tab_control
@@ -2906,6 +3011,9 @@ impl TabManager {
 
     /// Reordena uma aba em `ordem_global` via arrastar e largar e sincroniza todas as janelas.
     pub fn reordenar_aba(&mut self, de_idx: i32, para_idx: i32) -> bool {
+        if !self.config.general.drag_drop_reorder {
+            return false;
+        }
         if de_idx < 0 || para_idx < 0 || de_idx == para_idx {
             return false;
         }
@@ -3225,7 +3333,11 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
 
 /// Recorta a janela do TabControl com `SetWindowRgn` exatamente no formato das abas
 /// e do botão '+', tornando todo o restante do fundo da barra 100% transparente.
-fn aplicar_regiao_transparente_abas(hwnd_tab: HWND, app_tipo: TipoAppOffice) {
+fn aplicar_regiao_transparente_abas(
+    hwnd_tab: HWND,
+    _app_tipo: TipoAppOffice,
+    style: crate::theme::TabStyle,
+) {
     unsafe {
         if hwnd_tab.is_invalid() || !IsWindow(hwnd_tab).as_bool() {
             return;
@@ -3275,22 +3387,20 @@ fn aplicar_regiao_transparente_abas(hwnd_tab: HWND, app_tipo: TipoAppOffice) {
             let left = item_rc.left + margin_h;
             let right = (item_rc.right - margin_h).max(left + 12);
 
-            let rgn_item: HRGN = match app_tipo {
-                TipoAppOffice::PowerPoint => {
-                    let slope = dpi_scale(8).min((right - left) / 4);
-                    let pts = [
-                        POINT { x: left, y: pill_bottom + 1 },
-                        POINT { x: left + slope, y: pill_top },
-                        POINT { x: right - slope + 1, y: pill_top },
-                        POINT { x: right + 1, y: pill_bottom + 1 },
-                    ];
-                    CreatePolygonRgn(&pts, WINDING)
+            let rgn_item: HRGN = match style {
+                crate::theme::TabStyle::LeftRounded | crate::theme::TabStyle::RightRounded => {
+                    // Clássico (Retangular) e Minimalista: recorte retangular para não cortar cantos nem a linha inferior
+                    CreateRectRgn(left, pill_top, right + 1, pill_bottom + 1)
                 }
-                TipoAppOffice::Excel => {
-                    let radius = dpi_scale(6).max(4);
+                crate::theme::TabStyle::Edge => {
+                    let radius = dpi_scale(10).max(8);
                     CreateRoundRectRgn(left, pill_top, right + 1, pill_bottom + 1, radius, radius)
                 }
-                _ => {
+                crate::theme::TabStyle::RightAngle => {
+                    let radius = dpi_scale(7).max(5);
+                    CreateRoundRectRgn(left, pill_top, right + 1, pill_bottom + 1, radius, radius)
+                }
+                crate::theme::TabStyle::Chrome => {
                     let radius = dpi_scale(8).max(6);
                     CreateRoundRectRgn(left, pill_top, right + 1, pill_bottom + 1, radius, radius)
                 }
@@ -3906,20 +4016,29 @@ pub fn despachar_inicializar(hwnd: HWND) {
 /// Chamado via WM_OFFICETAB_RECARREGAR. Blindado com catch_unwind.
 pub fn despachar_recarregar(hwnd: HWND) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let tab_opt = {
+        let (tab_opt, estilo_tema) = {
             if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
                 && let Some(ref mut manager) = *guard
             {
+                manager.recarregar_configuracao();
+                let font_name = manager.config.theme.font_name.clone();
+                let font_size = manager.config.theme.font_size;
+                let estilo = manager.config.theme.style;
                 if let Some(estado) = manager.estados.get_mut(&(hwnd.0 as isize)) {
                     estado.titulos_cache.clear();
+                    if let Some(ref mut tab) = estado.tab_control {
+                        tab.aplicar_fonte_tema(&font_name, font_size);
+                    }
                 }
                 let _ = manager.sincronizar_janela(hwnd);
-                manager.obter_tab_hwnd(hwnd)
+                (manager.obter_tab_hwnd(hwnd), estilo)
             } else {
-                None
+                (None, crate::theme::TabStyle::Chrome)
             }
         };
         if let Some(tab_h) = tab_opt {
+            let app_tipo = obter_tipo_app(&extrair_classe_janela(hwnd));
+            aplicar_regiao_transparente_abas(tab_h, app_tipo, estilo_tema);
             forcar_pintura_abas_fora_lock(&[tab_h]);
         }
     }));
@@ -3934,22 +4053,22 @@ pub fn despachar_alternar(hwnd_alvo: HWND, hwnd_origem: HWND) {
             "despachar_alternar: origem=0x{:X} → destino=0x{:X}",
             hwnd_origem.0 as usize, hwnd_alvo.0 as usize
         ));
-        let tab_opt = {
+        let (tab_opt, estilo_tema) = {
             if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
                 && let Some(ref mut manager) = *guard
             {
                 let _ = manager.monitor_window(hwnd_alvo);
                 manager.alternar_para_janela(hwnd_origem, hwnd_alvo);
                 let _ = manager.sincronizar_janela(hwnd_alvo);
-                manager.obter_tab_hwnd(hwnd_alvo)
+                (manager.obter_tab_hwnd(hwnd_alvo), manager.config.theme.style)
             } else {
-                None
+                (None, crate::theme::TabStyle::Chrome)
             }
         };
         // Pinta imediatamente FORA do lock global e garante região transparente atualizada
         if let Some(tab_h) = tab_opt {
             let app_tipo = obter_tipo_app(&extrair_classe_janela(hwnd_alvo));
-            aplicar_regiao_transparente_abas(tab_h, app_tipo);
+            aplicar_regiao_transparente_abas(tab_h, app_tipo, estilo_tema);
             forcar_pintura_abas_fora_lock(&[tab_h]);
         }
     }));

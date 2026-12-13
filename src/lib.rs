@@ -41,7 +41,6 @@ pub mod utils;
 use std::ffi::c_void;
 
 const E_POINTER: windows::core::HRESULT = windows::core::HRESULT(0x80004003u32 as i32);
-const E_FAIL: windows::core::HRESULT = windows::core::HRESULT(0x80004005u32 as i32);
 const S_OK: windows::core::HRESULT = windows::core::HRESULT(0);
 const S_FALSE: windows::core::HRESULT = windows::core::HRESULT(1);
 
@@ -60,7 +59,7 @@ pub unsafe extern "system" fn DllGetClassObject(
     }
     match unsafe { crate::com_addin_simple::get_class_object(rclsid, riid, ppv) } {
         Ok(()) => S_OK,
-        Err(_) => E_FAIL,
+        Err(e) => e.code(),
     }
 }
 
@@ -77,7 +76,7 @@ pub extern "system" fn DllCanUnloadNow() -> windows::core::HRESULT {
 pub extern "system" fn DllRegisterServer() -> windows::core::HRESULT {
     match crate::registry_simple::register_server() {
         Ok(()) => S_OK,
-        Err(_) => E_FAIL,
+        Err(e) => e.code(),
     }
 }
 
@@ -85,7 +84,7 @@ pub extern "system" fn DllRegisterServer() -> windows::core::HRESULT {
 pub extern "system" fn DllUnregisterServer() -> windows::core::HRESULT {
     match crate::registry_simple::unregister_server() {
         Ok(()) => S_OK,
-        Err(_) => E_FAIL,
+        Err(e) => e.code(),
     }
 }
 
@@ -198,11 +197,17 @@ mod testes {
                 *mut std::ffi::c_void,
                 *mut *mut std::ffi::c_void,
             ) -> windows::core::HRESULT;
+            type OnDiscFn = unsafe extern "system" fn(
+                *mut std::ffi::c_void,
+                i32,
+                *mut *mut std::ffi::c_void,
+            ) -> windows::core::HRESULT;
             type ReleaseFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> u32;
 
             let vtbl = *(extensibility_ptr as *const *const usize);
-            // OnConnection fica no slot 7 (offset 7)
+            // OnConnection fica no slot 7, OnDisconnection no slot 8
             let on_connection: OnConnFn = std::mem::transmute(*vtbl.add(7));
+            let on_disconnection: OnDiscFn = std::mem::transmute(*vtbl.add(8));
             let release: ReleaseFn = std::mem::transmute(*vtbl.add(2));
 
             let hr_conn = on_connection(
@@ -213,6 +218,9 @@ mod testes {
                 std::ptr::null_mut(),
             );
             assert_eq!(hr_conn, S_OK);
+
+            let hr_disc = on_disconnection(extensibility_ptr, 0, std::ptr::null_mut());
+            assert_eq!(hr_disc, S_OK);
 
             release(extensibility_ptr);
         }

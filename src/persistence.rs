@@ -21,11 +21,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Foundation::WIN32_ERROR;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_OPEN_CREATE_OPTIONS, REG_SAM_FLAGS, REG_SZ,
     RRF_RT_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW,
-    RegSetValueExW,
+    RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::{PCWSTR, Result};
 
@@ -283,10 +283,13 @@ impl OfficeTabConfig {
         }
 
         // Limita o histórico a 50 itens sem remover os fixados
-        if self.recent_documents.len() > 50
-            && let Some(last_unpinned) = self.recent_documents.iter().rposition(|item| !item.pinned)
-        {
-            self.recent_documents.remove(last_unpinned);
+        while self.recent_documents.len() > 50 {
+            if let Some(last_unpinned) = self.recent_documents.iter().rposition(|item| !item.pinned)
+            {
+                self.recent_documents.remove(last_unpinned);
+            } else {
+                break;
+            }
         }
     }
 
@@ -488,10 +491,17 @@ pub fn is_portable_mode() -> bool {
 /// Carrega a configuração vigente (priorizando arquivo portátil se presente, senão Registro).
 pub fn load_effective_config() -> OfficeTabConfig {
     let port_path = get_portable_config_path();
-    if port_path.exists()
-        && let Ok(config) = import_config_from_file(&port_path)
-    {
-        return config;
+    if port_path.exists() {
+        match import_config_from_file(&port_path) {
+            Ok(config) => return config,
+            Err(err) => {
+                crate::tab_manager::log_debug(&format!(
+                    "Falha ao carregar configuração portátil '{}': {}",
+                    port_path.display(),
+                    err
+                ));
+            }
+        }
     }
     load_config()
 }
@@ -648,13 +658,26 @@ pub fn deobfuscate_string(encoded: &str, key: &[u8]) -> std::result::Result<Stri
 // Operações no Registro do Windows
 // ---------------------------------------------------------------------------
 
+/// Wrapper RAII para garantir fechamento automático de `HKEY` ao sair de escopo.
+struct RegKeyGuard(HKEY);
+
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
 /// Chave de registro base
 fn get_reg_key(path: &str) -> String {
     format!(r"{}\{}", REG_ROOT, path)
 }
 
-/// Cria ou abre uma chave de registro
-fn create_key(hkey_root: HKEY, subkey: &str) -> Result<HKEY> {
+/// Cria ou abre uma chave de registro com permissão de leitura e escrita.
+fn create_key(hkey_root: HKEY, subkey: &str) -> Result<RegKeyGuard> {
     unsafe {
         let subkey_utf16: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
         let mut hkey_result = HKEY::default();
@@ -675,7 +698,29 @@ fn create_key(hkey_root: HKEY, subkey: &str) -> Result<HKEY> {
             return Err(registry_error(status));
         }
 
-        Ok(hkey_result)
+        Ok(RegKeyGuard(hkey_result))
+    }
+}
+
+/// Abre uma chave de registro existente apenas para leitura (`KEY_READ`).
+fn open_key_read(hkey_root: HKEY, subkey: &str) -> Result<RegKeyGuard> {
+    unsafe {
+        let subkey_utf16: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hkey_result = HKEY::default();
+
+        let status = RegOpenKeyExW(
+            hkey_root,
+            PCWSTR(subkey_utf16.as_ptr()),
+            0,
+            REG_SAM_FLAGS(0x00020019), // KEY_READ
+            &mut hkey_result,
+        );
+
+        if status != WIN32_ERROR(0) {
+            return Err(registry_error(status));
+        }
+
+        Ok(RegKeyGuard(hkey_result))
     }
 }
 
@@ -733,52 +778,60 @@ fn set_dword_value(hkey: HKEY, name: &str, value: u32) -> Result<()> {
     }
 }
 
-/// Lê um valor string do registro alocando o tamanho exato necessário
+/// Lê um valor string do registro alocando o tamanho exato necessário, com retry em `ERROR_MORE_DATA`.
 fn get_string_value(hkey: HKEY, name: &str) -> Result<String> {
     unsafe {
         let name_utf16: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut size = 0u32;
 
-        let status = RegGetValueW(
-            hkey,
-            PCWSTR::null(),
-            PCWSTR(name_utf16.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            None,
-            Some(&mut size),
-        );
+        for _ in 0..3 {
+            let mut size = 0u32;
 
-        if status != WIN32_ERROR(0) {
-            return Err(registry_error(status));
+            let status = RegGetValueW(
+                hkey,
+                PCWSTR::null(),
+                PCWSTR(name_utf16.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut size),
+            );
+
+            if status != WIN32_ERROR(0) {
+                return Err(registry_error(status));
+            }
+            if size == 0 {
+                return Ok(String::new());
+            }
+
+            let u16_len = (size as usize).div_ceil(2);
+            let mut buffer = vec![0u16; u16_len];
+            let mut read_size = (buffer.len() * 2) as u32;
+
+            let status = RegGetValueW(
+                hkey,
+                PCWSTR::null(),
+                PCWSTR(name_utf16.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buffer.as_mut_ptr() as *mut _),
+                Some(&mut read_size),
+            );
+
+            if status == ERROR_MORE_DATA {
+                continue;
+            }
+            if status != WIN32_ERROR(0) {
+                return Err(registry_error(status));
+            }
+
+            let len = (read_size as usize / 2).min(buffer.len());
+            buffer.truncate(len);
+            return Ok(String::from_utf16_lossy(&buffer)
+                .trim_end_matches('\0')
+                .to_string());
         }
-        if size == 0 {
-            return Ok(String::new());
-        }
 
-        let u16_len = (size as usize).div_ceil(2);
-        let mut buffer = vec![0u16; u16_len];
-        let mut read_size = (buffer.len() * 2) as u32;
-
-        let status = RegGetValueW(
-            hkey,
-            PCWSTR::null(),
-            PCWSTR(name_utf16.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buffer.as_mut_ptr() as *mut _),
-            Some(&mut read_size),
-        );
-
-        if status != WIN32_ERROR(0) {
-            return Err(registry_error(status));
-        }
-
-        let len = (read_size as usize / 2).min(buffer.len());
-        buffer.truncate(len);
-        Ok(String::from_utf16_lossy(&buffer)
-            .trim_end_matches('\0')
-            .to_string())
+        Err(registry_error(ERROR_MORE_DATA))
     }
 }
 
@@ -813,112 +866,110 @@ pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
         windows::core::Error::new(windows::core::HRESULT(0x80070057u32 as i32), error)
     })?;
     // General
-    let k_general = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_GENERAL))?;
-    let g = &config.general;
-    set_dword_value(k_general, "TabBarHeight", g.tab_bar_height as u32)?;
-    set_dword_value(k_general, "MultilineTabs", g.multiline_tabs as u32)?;
-    set_dword_value(k_general, "TabPosition", g.tab_position)?;
-    set_dword_value(k_general, "ShowCloseButton", g.show_close_button as u32)?;
-    set_dword_value(k_general, "MouseWheelScroll", g.mouse_wheel_scroll as u32)?;
-    set_dword_value(k_general, "DragDropReorder", g.drag_drop_reorder as u32)?;
-    set_string_value(k_general, Some("Language"), &g.language)?;
-    set_dword_value(k_general, "CheckUpdates", g.check_updates as u32)?;
-    set_dword_value(k_general, "StartMinimized", g.start_minimized as u32)?;
-    set_dword_value(
-        k_general,
-        "AdaptiveThemeByApp",
-        g.adaptive_theme_by_app as u32,
-    )?;
-    set_dword_value(k_general, "ConfigVersion", config.config_version)?;
-    unsafe {
-        let _ = RegCloseKey(k_general);
+    {
+        let k_general = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_GENERAL))?;
+        let g = &config.general;
+        set_dword_value(k_general.0, "TabBarHeight", g.tab_bar_height as u32)?;
+        set_dword_value(k_general.0, "MultilineTabs", g.multiline_tabs as u32)?;
+        set_dword_value(k_general.0, "TabPosition", g.tab_position)?;
+        set_dword_value(k_general.0, "ShowCloseButton", g.show_close_button as u32)?;
+        set_dword_value(k_general.0, "MouseWheelScroll", g.mouse_wheel_scroll as u32)?;
+        set_dword_value(k_general.0, "DragDropReorder", g.drag_drop_reorder as u32)?;
+        set_string_value(k_general.0, Some("Language"), &g.language)?;
+        set_dword_value(k_general.0, "CheckUpdates", g.check_updates as u32)?;
+        set_dword_value(k_general.0, "StartMinimized", g.start_minimized as u32)?;
+        set_dword_value(
+            k_general.0,
+            "AdaptiveThemeByApp",
+            g.adaptive_theme_by_app as u32,
+        )?;
+        set_dword_value(k_general.0, "ConfigVersion", config.config_version)?;
     }
 
     // Theme
-    let k_theme = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_THEME))?;
-    let t = &config.theme;
-    set_string_value(k_theme, Some("Name"), &t.name)?;
-    set_dword_value(k_theme, "ActiveTabBg", t.active_tab_bg)?;
-    set_dword_value(k_theme, "ActiveTabText", t.active_tab_text)?;
-    set_dword_value(k_theme, "InactiveTabBg", t.inactive_tab_bg)?;
-    set_dword_value(k_theme, "InactiveTabText", t.inactive_tab_text)?;
-    set_dword_value(k_theme, "HoverTabBg", t.hover_tab_bg)?;
-    set_dword_value(k_theme, "HoverTabText", t.hover_tab_text)?;
-    set_dword_value(k_theme, "TabBorder", t.tab_border)?;
-    set_dword_value(k_theme, "BarBackground", t.bar_background)?;
-    set_string_value(k_theme, Some("FontName"), &t.font_name)?;
-    set_dword_value(k_theme, "FontSize", t.font_size)?;
-    set_dword_value(k_theme, "TabHeight", t.tab_height as u32)?;
-    set_dword_value(k_theme, "TabMinWidth", t.tab_min_width as u32)?;
-    set_dword_value(k_theme, "TabMaxWidth", t.tab_max_width as u32)?;
-    set_dword_value(k_theme, "TabPadding", t.tab_padding as u32)?;
-    set_dword_value(k_theme, "Style", t.style.to_u32())?;
-    set_dword_value(k_theme, "Orientation", t.orientation.to_u32())?;
-    set_dword_value(k_theme, "Multiline", t.multiline as u32)?;
-    set_dword_value(k_theme, "ShowCloseButton", t.show_close_button as u32)?;
-    set_dword_value(k_theme, "ModernTheme", t.modern_theme as u32)?;
-    set_dword_value(
-        k_theme,
-        "CustomAccentColor",
-        t.custom_accent_color.unwrap_or(0xFFFFFFFF),
-    )?;
-    set_dword_value(
-        k_theme,
-        "ActiveTabGradientEnd",
-        t.active_tab_gradient_end.unwrap_or(0xFFFFFFFF),
-    )?;
-    set_dword_value(
-        k_theme,
-        "BarGradientEnd",
-        t.bar_gradient_end.unwrap_or(0xFFFFFFFF),
-    )?;
-    unsafe {
-        let _ = RegCloseKey(k_theme);
+    {
+        let k_theme = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_THEME))?;
+        let t = &config.theme;
+        set_string_value(k_theme.0, Some("Name"), &t.name)?;
+        set_dword_value(k_theme.0, "ActiveTabBg", t.active_tab_bg)?;
+        set_dword_value(k_theme.0, "ActiveTabText", t.active_tab_text)?;
+        set_dword_value(k_theme.0, "InactiveTabBg", t.inactive_tab_bg)?;
+        set_dword_value(k_theme.0, "InactiveTabText", t.inactive_tab_text)?;
+        set_dword_value(k_theme.0, "HoverTabBg", t.hover_tab_bg)?;
+        set_dword_value(k_theme.0, "HoverTabText", t.hover_tab_text)?;
+        set_dword_value(k_theme.0, "TabBorder", t.tab_border)?;
+        set_dword_value(k_theme.0, "BarBackground", t.bar_background)?;
+        set_string_value(k_theme.0, Some("FontName"), &t.font_name)?;
+        set_dword_value(k_theme.0, "FontSize", t.font_size)?;
+        set_dword_value(k_theme.0, "TabHeight", t.tab_height as u32)?;
+        set_dword_value(k_theme.0, "TabMinWidth", t.tab_min_width as u32)?;
+        set_dword_value(k_theme.0, "TabMaxWidth", t.tab_max_width as u32)?;
+        set_dword_value(k_theme.0, "TabPadding", t.tab_padding as u32)?;
+        set_dword_value(k_theme.0, "Style", t.style.to_u32())?;
+        set_dword_value(k_theme.0, "Orientation", t.orientation.to_u32())?;
+        set_dword_value(k_theme.0, "Multiline", t.multiline as u32)?;
+        set_dword_value(k_theme.0, "ShowCloseButton", t.show_close_button as u32)?;
+        set_dword_value(k_theme.0, "ModernTheme", t.modern_theme as u32)?;
+        set_dword_value(
+            k_theme.0,
+            "CustomAccentColor",
+            t.custom_accent_color.unwrap_or(0xFFFFFFFF),
+        )?;
+        set_dword_value(
+            k_theme.0,
+            "ActiveTabGradientEnd",
+            t.active_tab_gradient_end.unwrap_or(0xFFFFFFFF),
+        )?;
+        set_dword_value(
+            k_theme.0,
+            "BarGradientEnd",
+            t.bar_gradient_end.unwrap_or(0xFFFFFFFF),
+        )?;
     }
 
     // Shortcuts
-    let k_shortcuts = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_SHORTCUTS))?;
-    let s = &config.shortcuts;
-    set_string_value(k_shortcuts, Some("NewTab"), &s.new_tab)?;
-    set_string_value(k_shortcuts, Some("CloseTab"), &s.close_tab)?;
-    set_string_value(k_shortcuts, Some("NextTab"), &s.next_tab)?;
-    set_string_value(k_shortcuts, Some("PrevTab"), &s.prev_tab)?;
-    set_string_value(k_shortcuts, Some("ToggleTabs"), &s.toggle_tabs)?;
-    set_string_value(k_shortcuts, Some("SaveAll"), &s.save_all)?;
-    unsafe {
-        let _ = RegCloseKey(k_shortcuts);
+    {
+        let k_shortcuts = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_SHORTCUTS))?;
+        let s = &config.shortcuts;
+        set_string_value(k_shortcuts.0, Some("NewTab"), &s.new_tab)?;
+        set_string_value(k_shortcuts.0, Some("CloseTab"), &s.close_tab)?;
+        set_string_value(k_shortcuts.0, Some("NextTab"), &s.next_tab)?;
+        set_string_value(k_shortcuts.0, Some("PrevTab"), &s.prev_tab)?;
+        set_string_value(k_shortcuts.0, Some("ToggleTabs"), &s.toggle_tabs)?;
+        set_string_value(k_shortcuts.0, Some("SaveAll"), &s.save_all)?;
     }
 
-    // Favorites
-    let k_fav = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_FAVORITES))?;
-    for (name, path) in &config.favorites {
-        set_string_value(k_fav, Some(name), path)?;
-    }
-    if let Ok(json_fav) = serde_json::to_string(&config.favorite_items) {
-        set_string_value(k_fav, Some("__ItemsJson__"), &json_fav)?;
-    }
-    unsafe {
-        let _ = RegCloseKey(k_fav);
+    // Favorites: recria a subchave para remover entradas antigas/órfãs
+    {
+        let fav_subkey = get_reg_key(REG_FAVORITES);
+        unsafe {
+            let utf16: Vec<u16> = fav_subkey
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
+        }
+        let k_fav = create_key(HKEY_CURRENT_USER, &fav_subkey)?;
+        for (name, path) in &config.favorites {
+            set_string_value(k_fav.0, Some(name), path)?;
+        }
+        if let Ok(json_fav) = serde_json::to_string(&config.favorite_items) {
+            set_string_value(k_fav.0, Some("__ItemsJson__"), &json_fav)?;
+        }
     }
 
     // Recent Documents
-    if let Ok(k_rec) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_RECENT)) {
-        if let Ok(json_rec) = serde_json::to_string(&config.recent_documents) {
-            let _ = set_string_value(k_rec, Some("RecentList"), &json_rec);
-        }
-        unsafe {
-            let _ = RegCloseKey(k_rec);
-        }
+    if let Ok(k_rec) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_RECENT))
+        && let Ok(json_rec) = serde_json::to_string(&config.recent_documents)
+    {
+        let _ = set_string_value(k_rec.0, Some("RecentList"), &json_rec);
     }
 
     // Tab Groups
-    if let Ok(k_groups) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_TAB_GROUPS)) {
-        if let Ok(json_groups) = serde_json::to_string(&config.tab_groups) {
-            let _ = set_string_value(k_groups, Some("GroupsList"), &json_groups);
-        }
-        unsafe {
-            let _ = RegCloseKey(k_groups);
-        }
+    if let Ok(k_groups) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_TAB_GROUPS))
+        && let Ok(json_groups) = serde_json::to_string(&config.tab_groups)
+    {
+        let _ = set_string_value(k_groups.0, Some("GroupsList"), &json_groups);
     }
 
     Ok(())
@@ -929,186 +980,224 @@ pub fn load_config() -> OfficeTabConfig {
     let mut config = OfficeTabConfig::default();
 
     // General
-    if let Ok(k_general) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_GENERAL)) {
+    if let Ok(k_general) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_GENERAL)) {
         let g = &mut config.general;
-        if let Ok(v) = get_dword_value(k_general, "TabBarHeight") {
+        if let Ok(v) = get_dword_value(k_general.0, "TabBarHeight") {
             g.tab_bar_height = v as i32;
         }
-        if let Ok(v) = get_dword_value(k_general, "MultilineTabs") {
+        if let Ok(v) = get_dword_value(k_general.0, "MultilineTabs") {
             g.multiline_tabs = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_general, "TabPosition") {
+        if let Ok(v) = get_dword_value(k_general.0, "TabPosition") {
             g.tab_position = v;
         }
-        if let Ok(v) = get_dword_value(k_general, "ShowCloseButton") {
+        if let Ok(v) = get_dword_value(k_general.0, "ShowCloseButton") {
             g.show_close_button = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_general, "MouseWheelScroll") {
+        if let Ok(v) = get_dword_value(k_general.0, "MouseWheelScroll") {
             g.mouse_wheel_scroll = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_general, "DragDropReorder") {
+        if let Ok(v) = get_dword_value(k_general.0, "DragDropReorder") {
             g.drag_drop_reorder = v != 0;
         }
-        if let Ok(v) = get_string_value(k_general, "Language") {
+        if let Ok(v) = get_string_value(k_general.0, "Language") {
             g.language = v;
         }
-        if let Ok(v) = get_dword_value(k_general, "CheckUpdates") {
+        if let Ok(v) = get_dword_value(k_general.0, "CheckUpdates") {
             g.check_updates = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_general, "StartMinimized") {
+        if let Ok(v) = get_dword_value(k_general.0, "StartMinimized") {
             g.start_minimized = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_general, "AdaptiveThemeByApp") {
+        if let Ok(v) = get_dword_value(k_general.0, "AdaptiveThemeByApp") {
             g.adaptive_theme_by_app = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_general, "ConfigVersion") {
+        if let Ok(v) = get_dword_value(k_general.0, "ConfigVersion") {
             config.config_version = v;
-        }
-        unsafe {
-            let _ = RegCloseKey(k_general);
         }
     }
 
     // Theme
-    if let Ok(k_theme) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_THEME)) {
+    if let Ok(k_theme) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_THEME)) {
         let t = &mut config.theme;
-        if let Ok(v) = get_string_value(k_theme, "Name") {
+        if let Ok(v) = get_string_value(k_theme.0, "Name") {
             t.name = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "ActiveTabBg") {
+        if let Ok(v) = get_dword_value(k_theme.0, "ActiveTabBg") {
             t.active_tab_bg = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "ActiveTabText") {
+        if let Ok(v) = get_dword_value(k_theme.0, "ActiveTabText") {
             t.active_tab_text = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "InactiveTabBg") {
+        if let Ok(v) = get_dword_value(k_theme.0, "InactiveTabBg") {
             t.inactive_tab_bg = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "InactiveTabText") {
+        if let Ok(v) = get_dword_value(k_theme.0, "InactiveTabText") {
             t.inactive_tab_text = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "HoverTabBg") {
+        if let Ok(v) = get_dword_value(k_theme.0, "HoverTabBg") {
             t.hover_tab_bg = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "HoverTabText") {
+        if let Ok(v) = get_dword_value(k_theme.0, "HoverTabText") {
             t.hover_tab_text = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "TabBorder") {
+        if let Ok(v) = get_dword_value(k_theme.0, "TabBorder") {
             t.tab_border = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "BarBackground") {
+        if let Ok(v) = get_dword_value(k_theme.0, "BarBackground") {
             t.bar_background = v;
         }
-        if let Ok(v) = get_string_value(k_theme, "FontName") {
+        if let Ok(v) = get_string_value(k_theme.0, "FontName") {
             t.font_name = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "FontSize") {
+        if let Ok(v) = get_dword_value(k_theme.0, "FontSize") {
             t.font_size = v;
         }
-        if let Ok(v) = get_dword_value(k_theme, "CustomAccentColor") {
+        if let Ok(v) = get_dword_value(k_theme.0, "CustomAccentColor") {
             t.custom_accent_color = if v == 0xFFFFFFFF { None } else { Some(v) };
         }
-        if let Ok(v) = get_dword_value(k_theme, "ActiveTabGradientEnd") {
+        if let Ok(v) = get_dword_value(k_theme.0, "ActiveTabGradientEnd") {
             t.active_tab_gradient_end = if v == 0xFFFFFFFF { None } else { Some(v) };
         }
-        if let Ok(v) = get_dword_value(k_theme, "BarGradientEnd") {
+        if let Ok(v) = get_dword_value(k_theme.0, "BarGradientEnd") {
             t.bar_gradient_end = if v == 0xFFFFFFFF { None } else { Some(v) };
         }
-        if let Ok(v) = get_dword_value(k_theme, "TabHeight") {
+        if let Ok(v) = get_dword_value(k_theme.0, "TabHeight") {
             t.tab_height = v as i32;
         }
-        if let Ok(v) = get_dword_value(k_theme, "TabMinWidth") {
+        if let Ok(v) = get_dword_value(k_theme.0, "TabMinWidth") {
             t.tab_min_width = v as i32;
         }
-        if let Ok(v) = get_dword_value(k_theme, "TabMaxWidth") {
+        if let Ok(v) = get_dword_value(k_theme.0, "TabMaxWidth") {
             t.tab_max_width = v as i32;
         }
-        if let Ok(v) = get_dword_value(k_theme, "TabPadding") {
+        if let Ok(v) = get_dword_value(k_theme.0, "TabPadding") {
             t.tab_padding = v as i32;
         }
-        if let Ok(v) = get_dword_value(k_theme, "Style") {
+        if let Ok(v) = get_dword_value(k_theme.0, "Style") {
             t.style = TabStyle::from_u32(v);
         }
-        if let Ok(v) = get_dword_value(k_theme, "Orientation") {
+        if let Ok(v) = get_dword_value(k_theme.0, "Orientation") {
             t.orientation = TabOrientation::from_u32(v);
         }
-        if let Ok(v) = get_dword_value(k_theme, "Multiline") {
+        if let Ok(v) = get_dword_value(k_theme.0, "Multiline") {
             t.multiline = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_theme, "ShowCloseButton") {
+        if let Ok(v) = get_dword_value(k_theme.0, "ShowCloseButton") {
             t.show_close_button = v != 0;
         }
-        if let Ok(v) = get_dword_value(k_theme, "ModernTheme") {
+        if let Ok(v) = get_dword_value(k_theme.0, "ModernTheme") {
             t.modern_theme = v != 0;
-        }
-        unsafe {
-            let _ = RegCloseKey(k_theme);
         }
     }
 
     // Shortcuts
-    if let Ok(k_shortcuts) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_SHORTCUTS)) {
+    if let Ok(k_shortcuts) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_SHORTCUTS)) {
         let s = &mut config.shortcuts;
-        if let Ok(v) = get_string_value(k_shortcuts, "NewTab") {
+        if let Ok(v) = get_string_value(k_shortcuts.0, "NewTab") {
             s.new_tab = v;
         }
-        if let Ok(v) = get_string_value(k_shortcuts, "CloseTab") {
+        if let Ok(v) = get_string_value(k_shortcuts.0, "CloseTab") {
             s.close_tab = v;
         }
-        if let Ok(v) = get_string_value(k_shortcuts, "NextTab") {
+        if let Ok(v) = get_string_value(k_shortcuts.0, "NextTab") {
             s.next_tab = v;
         }
-        if let Ok(v) = get_string_value(k_shortcuts, "PrevTab") {
+        if let Ok(v) = get_string_value(k_shortcuts.0, "PrevTab") {
             s.prev_tab = v;
         }
-        if let Ok(v) = get_string_value(k_shortcuts, "ToggleTabs") {
+        if let Ok(v) = get_string_value(k_shortcuts.0, "ToggleTabs") {
             s.toggle_tabs = v;
         }
-        if let Ok(v) = get_string_value(k_shortcuts, "SaveAll") {
+        if let Ok(v) = get_string_value(k_shortcuts.0, "SaveAll") {
             s.save_all = v;
-        }
-        unsafe {
-            let _ = RegCloseKey(k_shortcuts);
         }
     }
 
     // Favorites
-    if let Ok(k_fav) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_FAVORITES)) {
-        if let Ok(json_fav) = get_string_value(k_fav, "__ItemsJson__")
-            && let Ok(items) = serde_json::from_str::<Vec<FavoriteItem>>(&json_fav)
-        {
-            config.favorite_items = items;
+    if let Ok(k_fav) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_FAVORITES))
+        && let Ok(json_fav) = get_string_value(k_fav.0, "__ItemsJson__")
+        && let Ok(items) = serde_json::from_str::<Vec<FavoriteItem>>(&json_fav)
+    {
+        for item in &items {
+            config
+                .favorites
+                .insert(item.name.clone(), item.path.clone());
         }
-        unsafe {
-            let _ = RegCloseKey(k_fav);
-        }
+        config.favorite_items = items;
     }
 
     // Recent Documents
-    if let Ok(k_rec) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_RECENT)) {
-        if let Ok(json_rec) = get_string_value(k_rec, "RecentList")
-            && let Ok(recent) = serde_json::from_str::<Vec<RecentDocument>>(&json_rec)
-        {
-            config.recent_documents = recent;
-        }
-        unsafe {
-            let _ = RegCloseKey(k_rec);
-        }
+    if let Ok(k_rec) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_RECENT))
+        && let Ok(json_rec) = get_string_value(k_rec.0, "RecentList")
+        && let Ok(recent) = serde_json::from_str::<Vec<RecentDocument>>(&json_rec)
+    {
+        config.recent_documents = recent;
     }
 
     // Tab Groups
-    if let Ok(k_groups) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_TAB_GROUPS)) {
-        if let Ok(json_groups) = get_string_value(k_groups, "GroupsList")
-            && let Ok(groups) = serde_json::from_str::<HashMap<String, TabGroup>>(&json_groups)
-        {
-            config.tab_groups = groups;
-        }
-        unsafe {
-            let _ = RegCloseKey(k_groups);
-        }
+    if let Ok(k_groups) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_TAB_GROUPS))
+        && let Ok(json_groups) = get_string_value(k_groups.0, "GroupsList")
+        && let Ok(groups) = serde_json::from_str::<HashMap<String, TabGroup>>(&json_groups)
+    {
+        config.tab_groups = groups;
+    }
+
+    // Sanitização e migração de versão após leitura do Registro
+    let defaults = OfficeTabConfig::default();
+    if config.general.tab_bar_height < 16 || config.general.tab_bar_height > 96 {
+        config.general.tab_bar_height = defaults.general.tab_bar_height;
+    }
+    if config.general.tab_position > 3 {
+        config.general.tab_position = defaults.general.tab_position;
+    }
+    if config.theme.font_name.trim().is_empty() {
+        config.theme.font_name = defaults.theme.font_name;
+    }
+    if config.theme.font_size < 6 || config.theme.font_size > 36 {
+        config.theme.font_size = defaults.theme.font_size;
+    }
+    if config.theme.tab_min_width > config.theme.tab_max_width {
+        config.theme.tab_min_width = defaults.theme.tab_min_width;
+        config.theme.tab_max_width = defaults.theme.tab_max_width;
+    }
+    if config.shortcuts.close_tab.trim().is_empty() {
+        config.shortcuts.close_tab = defaults.shortcuts.close_tab;
+    }
+    if config.shortcuts.new_tab.trim().is_empty() {
+        config.shortcuts.new_tab = defaults.shortcuts.new_tab;
+    }
+    if config.config_version < CURRENT_CONFIG_VERSION {
+        config.config_version = CURRENT_CONFIG_VERSION;
     }
 
     config
+}
+
+/// Escreve conteúdo em arquivo de forma atômica via arquivo temporário no mesmo diretório.
+fn write_file_atomic(path: &Path, contents: &str) -> Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("officetab.tmp");
+    let tmp_path = path.with_file_name(format!(".{}.tmp.{}", file_name, std::process::id()));
+
+    std::fs::write(&tmp_path, contents).map_err(|e| {
+        windows::core::Error::new(
+            windows::core::HRESULT(0x80004005u32 as i32),
+            format!("IO error: {}", e),
+        )
+    })?;
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(windows::core::Error::new(
+            windows::core::HRESULT(0x80004005u32 as i32),
+            format!("IO error (atomic rename): {}", e),
+        ));
+    }
+
+    Ok(())
 }
 
 /// Exporta configuração para arquivo JSON
@@ -1122,13 +1211,7 @@ pub fn export_config_to_file(config: &OfficeTabConfig, path: &Path) -> Result<()
             format!("JSON error: {}", e),
         )
     })?;
-    std::fs::write(path, json).map_err(|e| {
-        windows::core::Error::new(
-            windows::core::HRESULT(0x80004005u32 as i32),
-            format!("IO error: {}", e),
-        )
-    })?;
-    Ok(())
+    write_file_atomic(path, &json)
 }
 
 /// Importa configuração de arquivo JSON com validação e migração transparente.
@@ -1171,12 +1254,7 @@ pub fn export_favorites_to_file(config: &OfficeTabConfig, path: &Path) -> Result
             format!("JSON error: {error}"),
         )
     })?;
-    std::fs::write(path, json).map_err(|error| {
-        windows::core::Error::new(
-            windows::core::HRESULT(0x80004005u32 as i32),
-            format!("IO error: {error}"),
-        )
-    })
+    write_file_atomic(path, &json)
 }
 
 /// Importa e valida um backup de favoritos, substituindo ambas as listas da configuração.
@@ -1223,7 +1301,13 @@ pub fn clear_config() -> Result<()> {
     unsafe {
         let sub = format!("{}\0", REG_ROOT);
         let utf16: Vec<u16> = sub.encode_utf16().collect();
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
+        let status = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
+        if status != WIN32_ERROR(0)
+            && status != ERROR_FILE_NOT_FOUND
+            && status != ERROR_PATH_NOT_FOUND
+        {
+            return Err(registry_error(status));
+        }
     }
     Ok(())
 }
