@@ -1437,7 +1437,22 @@ impl TabManager {
         }
 
         if draw.dwDrawStage == CDDS_PREPAINT {
-            // Fundo transparente recortado via SetWindowRgn: apenas as abas aparecem
+            // Preenche o buffer offscreen com a cor real amostrada da barra do Office (ou `theme.bar_background`)
+            // para evitar que abas sem caixa (Chrome/Fluent inativas e Minimalista) herdem o preto (0x00000000)
+            // de um CreateCompatibleBitmap recém-alocado.
+            let cr_office = ULTIMA_COR_OFFICE.load(Ordering::Relaxed);
+            let bg_cr = if cr_office != u32::MAX {
+                COLORREF(cr_office)
+            } else {
+                COLORREF(crate::theme::Theme::to_colorref(theme.bar_background))
+            };
+            unsafe {
+                let brush = CreateSolidBrush(bg_cr);
+                if !brush.is_invalid() {
+                    let _ = FillRect(draw.hdc, &draw.rc, brush);
+                    let _ = DeleteObject(brush);
+                }
+            }
             return Some(CDRF_NOTIFYITEMDRAW);
         }
 
@@ -1689,6 +1704,9 @@ impl TabManager {
                     } else {
                         0x00444746
                     }
+                } else if cor_etiqueta.is_some() {
+                    // Garante contraste do texto mesmo em etiquetas personalizadas escuras
+                    if cor_e_escura(bg_color) { 0x00FFFFFF } else { 0x001B1A19 }
                 } else {
                     raw_text_color
                 };
@@ -3754,6 +3772,7 @@ unsafe fn amostrar_cor_office(hwnd_pai: HWND, y_base: i32, largura: i32) -> COLO
     let mut cor_cached = ULTIMA_COR_OFFICE.load(Ordering::Relaxed);
     let pode_amostrar = unsafe {
         IsWindowVisible(hwnd_pai).as_bool()
+            && !IsIconic(hwnd_pai).as_bool()
             && windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd_pai
     };
     if pode_amostrar {
