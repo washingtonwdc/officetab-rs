@@ -11,7 +11,11 @@
 
 ---
 
-### 🎨 5 Visual Tab Styles & Windows 11 Fluent Design Configurator
+### 🎨 Visual Gallery — Real Office Tabs & Windows 11 Fluent Design Configurator
+
+| Real Tabs in Microsoft Word | Real Tabs in Microsoft Excel |
+| :---: | :---: |
+| ![Tabs in Microsoft Word](docs/images/word-tabs.png) | ![Tabs in Microsoft Excel](docs/images/excel-tabs.png) |
 
 | The 5 Tab Styles (Chrome, Fluent, Glass 3D, Classic & Minimalist) | Modern Settings Panel (Light/Dark Mode & Live Preview) |
 | :---: | :---: |

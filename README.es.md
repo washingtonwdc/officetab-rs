@@ -11,7 +11,11 @@
 
 ---
 
-### 🎨 5 Estilos Visuales y Configurador Fluent Design (Windows 11)
+### 🎨 Galería Visual — Pestañas Reales en Office y Configurador Fluent Design
+
+| Pestañas Reales en Microsoft Word | Pestañas Reales en Microsoft Excel |
+| :---: | :---: |
+| ![Pestañas en Microsoft Word](docs/images/word-tabs.png) | ![Pestañas en Microsoft Excel](docs/images/excel-tabs.png) |
 
 | Los 5 Estilos de Pestañas (Chrome, Fluent, Glass 3D, Clásico y Minimalista) | Panel de Configuración Moderno (Modo Claro/Oscuro y Vista Previa en Vivo) |
 | :---: | :---: |

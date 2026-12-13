@@ -11,7 +11,11 @@
 
 ---
 
-### 🎨 5 Estilos Visuais & Configurador Fluent Design (Windows 11)
+### 🎨 Galeria Visual — Abas Reais no Office & Configurador Fluent Design
+
+| Abas Reais no Microsoft Word | Abas Reais no Microsoft Excel |
+| :---: | :---: |
+| ![Abas no Microsoft Word](docs/images/word-tabs.png) | ![Abas no Microsoft Excel](docs/images/excel-tabs.png) |
 
 | Os 5 Estilos de Abas (Chrome, Fluent, Glass 3D, Clássico e Minimalista) | Painel de Configurações Moderno (Modo Claro/Escuro e Preview ao Vivo) |
 | :---: | :---: |
