@@ -38,6 +38,7 @@ O **OfficeTab-rs** é um suplemento COM (*in-process DLL*) escrito 100% em **Rus
 - **Recarregamento em Tempo Real no Office:** ao salvar ou importar configurações no painel, todas as janelas abertas do Office recebem `WM_OFFICETAB_RECARREGAR` e aplicam imediatamente o novo tema, estilo e fonte sem reiniciar o aplicativo.
 - **5 Estilos Visuais de Abas:** escolha entre **Chrome** (arredondado moderno), **Fluent** (elevado com destaque), **Glass 3D** (profundidade adaptativa para temas claros e escuros), **Clássico** (retangular tradicional) e **Minimalista** (linha inferior limpa), com recorte `SetWindowRgn` alinhado ao estilo selecionado.
 - **Adaptação Automática ao Modo Escuro do Office:** detecção automática da Ribbon escura do Office para garantir contraste perfeito de texto, bordas e botão `+` mesmo quando um tema claro está selecionado.
+- **Suporte Multilíngue (PT-BR, EN, ES):** seleção de idioma (**Português (Brasil)**, **English** e **Español**) com troca ao vivo no configurador (`officetab-config.exe`) e tradução automática dos tooltips e menu de contexto das abas no Office.
 - **Estabilidade COM, Win32 e Persistência:** guards RAII para `VARIANT` (`VariantClear`), `HKEY` (`RegCloseKey`) e `LoadLibraryW`/`FreeLibrary`, escrita atômica de arquivos JSON portáteis, sincronização completa de favoritos no Registro e validação de arquitetura PE no instalador.
 
 ---

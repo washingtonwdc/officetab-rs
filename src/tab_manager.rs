@@ -764,6 +764,7 @@ pub(crate) struct ContextMenuInfo {
     pub tab_idx: Option<i32>,
     pub doc_hwnds: Vec<HWND>,
     pub titulos_cache: Vec<String>,
+    pub language: String,
 }
 
 /// Gerenciador central de abas e janelas do Office.
@@ -2382,18 +2383,32 @@ impl TabManager {
                     && pt.y >= close_y - hover_margin
                     && pt.y <= close_y + close_size + hover_margin;
 
+                let lang = self.config.general.language.as_str();
                 let tooltip_text = if sobre_fechar {
-                    "Fechar".to_string()
+                    match lang {
+                        "en" => "Close".to_string(),
+                        "es" => "Cerrar".to_string(),
+                        _ => "Fechar".to_string(),
+                    }
                 } else {
                     let titulo = if (idx as usize) < estado.titulos_cache.len() {
                         &estado.titulos_cache[idx as usize]
                     } else {
-                        "Documento"
+                        match lang {
+                            "en" => "Document",
+                            "es" => "Documento",
+                            _ => "Documento",
+                        }
                     };
                     if let Some(caminho) = crate::utils::localizar_caminho_documento(titulo) {
                         format!("{}\n{}", titulo, caminho.display())
                     } else {
-                        format!("{}\n[Documento Ativo]", titulo)
+                        let ativo_lbl = match lang {
+                            "en" => "[Active Document]",
+                            "es" => "[Documento Activo]",
+                            _ => "[Documento Ativo]",
+                        };
+                        format!("{}\n{}", titulo, ativo_lbl)
                     }
                 };
 
@@ -2407,7 +2422,11 @@ impl TabManager {
                 }
                 return Some(LRESULT(0));
             } else if (idx as usize) == total_docs {
-                let novo_txt = "Novo Documento (Ctrl+O / Ctrl+T)";
+                let novo_txt = match self.config.general.language.as_str() {
+                    "en" => "New Document (Ctrl+O / Ctrl+T)",
+                    "es" => "Nuevo Documento (Ctrl+O / Ctrl+T)",
+                    _ => "Novo Documento (Ctrl+O / Ctrl+T)",
+                };
                 unsafe {
                     let p_disp = &mut *(lparam.0 as *mut NMTTDISPINFOW);
                     p_disp.szText.fill(0);
@@ -2959,6 +2978,7 @@ impl TabManager {
                     tab_idx,
                     doc_hwnds: estado.doc_hwnds.clone(),
                     titulos_cache: estado.titulos_cache.clone(),
+                    language: self.config.general.language.clone(),
                 });
             }
         }
@@ -3070,6 +3090,68 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
     let total_docs = info.doc_hwnds.len();
     let tab_idx = info.tab_idx;
 
+    let (
+        lbl_fechar,
+        lbl_fechar_outras,
+        lbl_fechar_direita,
+        lbl_copiar_caminho,
+        lbl_abrir_pasta,
+        lbl_renomear,
+        lbl_nova_aba,
+        lbl_fechar_todas,
+        lbl_cor_verde,
+        lbl_cor_azul,
+        lbl_cor_roxa,
+        lbl_cor_vermelha,
+        lbl_limpar_cor,
+    ) = match info.language.as_str() {
+        "en" => (
+            w!("&Close Tab\tCtrl+W"),
+            w!("Close &Other Tabs"),
+            w!("Close Tabs to the &Right"),
+            w!("&Copy File Path"),
+            w!("&Open Containing Folder"),
+            w!("&Rename and Save..."),
+            w!("&New Tab\tCtrl+N"),
+            w!("Close &All Tabs"),
+            w!("Tab Color: &Green (white text)"),
+            w!("Tab Color: &Blue (white text)"),
+            w!("Tab Color: &Purple (white text)"),
+            w!("Tab Color: &Red (white text)"),
+            w!("C&lear Tab Color"),
+        ),
+        "es" => (
+            w!("&Cerrar Pestaña\tCtrl+W"),
+            w!("Cerrar &Otras Pestañas"),
+            w!("Cerrar Pestañas a la &Derecha"),
+            w!("&Copiar Ruta del Archivo"),
+            w!("&Abrir Carpeta del Archivo"),
+            w!("&Renombrar y Guardar..."),
+            w!("&Nueva Pestaña\tCtrl+N"),
+            w!("Cerrar &Todas las Pestañas"),
+            w!("Color de Pestaña: &Verde (texto blanco)"),
+            w!("Color de Pestaña: &Azul (texto blanco)"),
+            w!("Color de Pestaña: &Morado (texto blanco)"),
+            w!("Color de Pestaña: &Rojo (texto blanco)"),
+            w!("&Quitar Etiqueta de Color"),
+        ),
+        _ => (
+            w!("&Fechar Aba\tCtrl+W"),
+            w!("Fechar &Outras Abas"),
+            w!("Fechar Abas à &Direita"),
+            w!("&Copiar Caminho do Arquivo"),
+            w!("&Abrir Pasta do Arquivo"),
+            w!("&Renomear e Salvar..."),
+            w!("&Nova Aba\tCtrl+N"),
+            w!("Fechar &Todas as Abas"),
+            w!("Cor da Aba: &Verde (fonte branca)"),
+            w!("Cor da Aba: A&zul (fonte branca)"),
+            w!("Cor da Aba: &Roxa (fonte branca)"),
+            w!("Cor da Aba: &Vermelha (fonte branca)"),
+            w!("&Limpar Etiqueta Colorida"),
+        ),
+    };
+
     let cmd_val = unsafe {
         let hmenu = match CreatePopupMenu() {
             Ok(m) => m,
@@ -3080,96 +3162,36 @@ fn exibir_menu_contexto_sem_lock(hwnd_tab: HWND, pt_screen: POINT, info: Context
             && (idx as usize) < total_docs
         {
             // Clicou sobre uma aba de documento válida
-            let _ = AppendMenuW(hmenu, MF_STRING, IDM_FECHAR, w!("&Fechar Aba\tCtrl+W"));
-            let _ = AppendMenuW(hmenu, MF_STRING, IDM_FECHAR_OUTRAS, w!("Fechar &Outras Abas"));
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_FECHAR, lbl_fechar);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_FECHAR_OUTRAS, lbl_fechar_outras);
             if (idx as usize) + 1 < total_docs {
-                let _ = AppendMenuW(
-                    hmenu,
-                    MF_STRING,
-                    IDM_FECHAR_DIREITA,
-                    w!("Fechar Abas à &Direita"),
-                );
+                let _ = AppendMenuW(hmenu, MF_STRING, IDM_FECHAR_DIREITA, lbl_fechar_direita);
             }
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COPIAR_CAMINHO,
-                w!("&Copiar Caminho do Arquivo"),
-            );
-            let _ = AppendMenuW(hmenu, MF_STRING, IDM_ABRIR_PASTA, w!("&Abrir Pasta do Arquivo"));
-            let _ = AppendMenuW(hmenu, MF_STRING, IDM_RENOMEAR_ABA, w!("&Renomear e Salvar..."));
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COPIAR_CAMINHO, lbl_copiar_caminho);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_ABRIR_PASTA, lbl_abrir_pasta);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_RENOMEAR_ABA, lbl_renomear);
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(hmenu, MF_STRING, IDM_NOVA_ABA, w!("&Nova Aba\tCtrl+N"));
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_NOVA_ABA, lbl_nova_aba);
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_VERDE,
-                w!("Cor da Aba: &Verde (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_AZUL,
-                w!("Cor da Aba: A&zul (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_ROXA,
-                w!("Cor da Aba: &Roxa (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_VERMELHA,
-                w!("Cor da Aba: &Vermelha (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_LIMPAR_COR_ABA,
-                w!("&Limpar Etiqueta Colorida"),
-            );
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_VERDE, lbl_cor_verde);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_AZUL, lbl_cor_azul);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_ROXA, lbl_cor_roxa);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_VERMELHA, lbl_cor_vermelha);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_LIMPAR_COR_ABA, lbl_limpar_cor);
         } else {
             // Clicou na área vazia da barra ou na aba "+"
-            let _ = AppendMenuW(hmenu, MF_STRING, IDM_NOVA_ABA, w!("&Nova Aba\tCtrl+N"));
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_NOVA_ABA, lbl_nova_aba);
             if total_docs > 0 {
                 let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-                let _ = AppendMenuW(hmenu, MF_STRING, IDM_FECHAR_TODAS, w!("Fechar &Todas as Abas"));
+                let _ = AppendMenuW(hmenu, MF_STRING, IDM_FECHAR_TODAS, lbl_fechar_todas);
             }
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_VERDE,
-                w!("Cor da Aba: &Verde (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_AZUL,
-                w!("Cor da Aba: A&zul (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_ROXA,
-                w!("Cor da Aba: &Roxa (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_COR_VERMELHA,
-                w!("Cor da Aba: &Vermelha (fonte branca)"),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                IDM_LIMPAR_COR_ABA,
-                w!("&Limpar Etiqueta Colorida"),
-            );
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_VERDE, lbl_cor_verde);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_AZUL, lbl_cor_azul);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_ROXA, lbl_cor_roxa);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_COR_VERMELHA, lbl_cor_vermelha);
+            let _ = AppendMenuW(hmenu, MF_STRING, IDM_LIMPAR_COR_ABA, lbl_limpar_cor);
         }
 
         let cmd = TrackPopupMenu(

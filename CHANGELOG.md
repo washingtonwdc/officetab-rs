@@ -9,6 +9,7 @@ Todas as alterações notáveis deste projeto estão documentadas neste arquivo,
 - **Recarregamento em Tempo Real:** `officetab-config.exe` notifica as janelas abertas do Office (`WM_OFFICETAB_RECARREGAR`) ao salvar ou importar configurações, atualizando tema, fonte, altura e região transparente instantaneamente.
 - **5 Estilos de Abas Completos:** suporte consistente a **Chrome**, **Fluent**, **Glass 3D**, **Clássico** e **Minimalista** tanto no add-in (`tab_manager.rs`) quanto na pré-visualização (`config_main.rs`), com recorte `SetWindowRgn` alinhado ao estilo ativo.
 - **Adaptação Automática ao Modo Escuro do Office:** leitura da cor real da Ribbon (`ULTIMA_COR_OFFICE`) para ajustar contraste de texto, abas e botão `+` quando o Office está em modo escuro.
+- **Suporte Multilíngue (`pt`, `en`, `es`):** seletor de idioma com troca ao vivo no configurador (`config_main.rs`) e tradução dinâmica de tooltips e menu de contexto das abas (`tab_manager.rs`) para **Português (Brasil)**, **English** e **Español**.
 - **Instalador e Ícone Oficial:** `installer.iss` e `officetab-config.manifest` atualizados para `0.3.1`, incluindo `officetab-config.ico` como ícone do instalador, desinstalador e atalhos.
 
 ### Corrigido

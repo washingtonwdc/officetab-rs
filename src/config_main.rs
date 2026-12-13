@@ -76,6 +76,8 @@ const ID_POSITION: i32 = 1005;
 const ID_LBL_HEIGHT: i32 = 1006;
 const ID_HEIGHT: i32 = 1007;
 const ID_ADAPTIVE: i32 = 1008;
+const ID_LBL_LANGUAGE: i32 = 1009;
+const ID_LANGUAGE: i32 = 1014;
 
 const ID_SHOW_CLOSE: i32 = 1010;
 const ID_MULTILINE: i32 = 1011;
@@ -174,6 +176,7 @@ const PALETTE_DARK: Palette = Palette {
 struct FormState {
     config: OfficeTabConfig,
     section: Section,
+    language: String,
     dark_ui: bool,
     adaptive: bool,
     show_close: bool,
@@ -189,6 +192,7 @@ impl Default for FormState {
         Self {
             config: OfficeTabConfig::default(),
             section: Section::Geral,
+            language: "pt".to_string(),
             dark_ui: false,
             adaptive: false,
             show_close: true,
@@ -199,6 +203,278 @@ impl Default for FormState {
             status_error: false,
         }
     }
+}
+
+/// Conjunto completo de textos traduzidos da interface do configurador.
+struct UiStrings {
+    win_title: &'static str,
+    sidebar_settings: &'static str,
+    nav_geral: &'static str,
+    nav_aparencia: &'static str,
+    nav_comportamento: &'static str,
+    nav_sobre: &'static str,
+    toggle_dark_ui: &'static str,
+    subtitle: &'static str,
+    preview_title: &'static str,
+    preview_doc1: &'static str,
+    preview_doc2: &'static str,
+    preview_doc3: &'static str,
+    preview_footer: &'static str,
+    card_appearance: &'static str,
+    card_behavior: &'static str,
+    card_about: &'static str,
+    lbl_theme: &'static str,
+    lbl_style: &'static str,
+    lbl_position: &'static str,
+    lbl_height: &'static str,
+    lbl_language: &'static str,
+    chk_adaptive: &'static str,
+    chk_show_close: &'static str,
+    chk_multiline: &'static str,
+    chk_wheel_scroll: &'static str,
+    chk_drag_reorder: &'static str,
+    btn_import: &'static str,
+    btn_export: &'static str,
+    btn_reset: &'static str,
+    btn_save: &'static str,
+    btn_close: &'static str,
+    styles: [&'static str; 5],
+    positions: [&'static str; 4],
+    about_version_k: &'static str,
+    about_version_v: &'static str,
+    about_apps_k: &'static str,
+    about_apps_v: &'static str,
+    about_persist_k: &'static str,
+    about_persist_v: &'static str,
+    about_proj_k: &'static str,
+    about_proj_v: &'static str,
+    status_saved: &'static str,
+    status_reset: &'static str,
+    status_exported: &'static str,
+    status_imported: &'static str,
+    err_height_int: &'static str,
+    err_height_range: &'static str,
+    err_theme_invalid: &'static str,
+    err_state_locked: &'static str,
+    err_state_uninit: &'static str,
+}
+
+const STRINGS_PT: UiStrings = UiStrings {
+    win_title: "OfficeTab Rs — Configurações",
+    sidebar_settings: "Configurações",
+    nav_geral: "Geral",
+    nav_aparencia: "Aparência e Tema",
+    nav_comportamento: "Comportamento",
+    nav_sobre: "Sobre",
+    toggle_dark_ui: "Modo Escuro / Claro",
+    subtitle: "Personalize a aparência e o comportamento das abas no Microsoft Office",
+    preview_title: "Pré-visualização ao vivo",
+    preview_doc1: "Relatório.docx",
+    preview_doc2: "Orçamento.xlsx",
+    preview_doc3: "Projeto.pptx",
+    preview_footer: "Word — Relatório.docx",
+    card_appearance: "Aparência e Tema",
+    card_behavior: "Comportamento das Abas",
+    card_about: "Sobre o OfficeTab Rs",
+    lbl_theme: "Tema de cores",
+    lbl_style: "Estilo das abas",
+    lbl_position: "Posição da barra",
+    lbl_height: "Altura (px)",
+    lbl_language: "Idioma",
+    chk_adaptive: "Paleta adaptativa",
+    chk_show_close: "Mostrar botão fechar (×) nas abas",
+    chk_multiline: "Permitir múltiplas linhas de abas",
+    chk_wheel_scroll: "Rolar abas com a roda do mouse",
+    chk_drag_reorder: "Arrastar e soltar para reordenar",
+    btn_import: "Importar JSON...",
+    btn_export: "Exportar JSON...",
+    btn_reset: "Padrões",
+    btn_save: "Salvar Configurações",
+    btn_close: "Fechar",
+    styles: [
+        "Chrome (Arredondado)",
+        "Fluent (Windows 11)",
+        "Glass 3D (Vidro Fosco)",
+        "Clássico (Retangular)",
+        "Minimalista (Linha Inferior)",
+    ],
+    positions: [
+        "Superior (Topo)",
+        "Inferior (Base)",
+        "Esquerda",
+        "Direita",
+    ],
+    about_version_k: "Versão",
+    about_version_v: concat!("v", env!("CARGO_PKG_VERSION"), " (Rust + Win32 Fluent)"),
+    about_apps_k: "Aplicativos compatíveis",
+    about_apps_v: "Word, Excel, PowerPoint, Access, Project, Visio, Publisher",
+    about_persist_k: "Persistência",
+    about_persist_v: "Registro do Windows (HKCU\\Software\\OfficeTabRs) e JSON",
+    about_proj_k: "Projeto",
+    about_proj_v: "OfficeTab Rs — Suplemento COM Nativo",
+    status_saved: "✓ Configurações salvas e aplicadas às janelas do Office.",
+    status_reset: "Padrões restaurados no formulário (clique em Salvar para aplicar).",
+    status_exported: "✓ Configuração exportada para JSON.",
+    status_imported: "✓ Configuração importada, salva e aplicada.",
+    err_height_int: "A altura da barra deve ser um número inteiro.",
+    err_height_range: "A altura da barra deve estar entre 20 e 64 px.",
+    err_theme_invalid: "Selecione um tema válido.",
+    err_state_locked: "Estado interno bloqueado.",
+    err_state_uninit: "Estado não inicializado.",
+};
+
+const STRINGS_EN: UiStrings = UiStrings {
+    win_title: "OfficeTab Rs — Settings",
+    sidebar_settings: "Settings",
+    nav_geral: "General",
+    nav_aparencia: "Appearance & Theme",
+    nav_comportamento: "Behavior",
+    nav_sobre: "About",
+    toggle_dark_ui: "Dark / Light Mode",
+    subtitle: "Customize the appearance and behavior of tabs in Microsoft Office",
+    preview_title: "Live preview",
+    preview_doc1: "Report.docx",
+    preview_doc2: "Budget.xlsx",
+    preview_doc3: "Project.pptx",
+    preview_footer: "Word — Report.docx",
+    card_appearance: "Appearance & Theme",
+    card_behavior: "Tab Behavior",
+    card_about: "About OfficeTab Rs",
+    lbl_theme: "Color theme",
+    lbl_style: "Tab style",
+    lbl_position: "Bar position",
+    lbl_height: "Height (px)",
+    lbl_language: "Language",
+    chk_adaptive: "Adaptive palette",
+    chk_show_close: "Show close button (×) on tabs",
+    chk_multiline: "Allow multiple tab rows",
+    chk_wheel_scroll: "Scroll tabs with mouse wheel",
+    chk_drag_reorder: "Drag and drop to reorder tabs",
+    btn_import: "Import JSON...",
+    btn_export: "Export JSON...",
+    btn_reset: "Defaults",
+    btn_save: "Save Settings",
+    btn_close: "Close",
+    styles: [
+        "Chrome (Rounded)",
+        "Fluent (Windows 11)",
+        "Glass 3D (Frosted)",
+        "Classic (Rectangular)",
+        "Minimalist (Bottom Line)",
+    ],
+    positions: ["Top", "Bottom", "Left", "Right"],
+    about_version_k: "Version",
+    about_version_v: concat!("v", env!("CARGO_PKG_VERSION"), " (Rust + Win32 Fluent)"),
+    about_apps_k: "Supported applications",
+    about_apps_v: "Word, Excel, PowerPoint, Access, Project, Visio, Publisher",
+    about_persist_k: "Persistence",
+    about_persist_v: "Windows Registry (HKCU\\Software\\OfficeTabRs) & JSON",
+    about_proj_k: "Project",
+    about_proj_v: "OfficeTab Rs — Native COM Add-in",
+    status_saved: "✓ Settings saved and applied to Office windows.",
+    status_reset: "Defaults restored in the form (click Save to apply).",
+    status_exported: "✓ Configuration exported to JSON.",
+    status_imported: "✓ Configuration imported, saved and applied.",
+    err_height_int: "Bar height must be an integer.",
+    err_height_range: "Bar height must be between 20 and 64 px.",
+    err_theme_invalid: "Select a valid theme.",
+    err_state_locked: "Internal state is locked.",
+    err_state_uninit: "State not initialized.",
+};
+
+const STRINGS_ES: UiStrings = UiStrings {
+    win_title: "OfficeTab Rs — Configuración",
+    sidebar_settings: "Configuración",
+    nav_geral: "General",
+    nav_aparencia: "Apariencia y Tema",
+    nav_comportamento: "Comportamiento",
+    nav_sobre: "Acerca de",
+    toggle_dark_ui: "Modo Oscuro / Claro",
+    subtitle: "Personaliza la apariencia y el comportamiento de las pestañas en Microsoft Office",
+    preview_title: "Vista previa en vivo",
+    preview_doc1: "Informe.docx",
+    preview_doc2: "Presupuesto.xlsx",
+    preview_doc3: "Proyecto.pptx",
+    preview_footer: "Word — Informe.docx",
+    card_appearance: "Apariencia y Tema",
+    card_behavior: "Comportamiento de Pestañas",
+    card_about: "Acerca de OfficeTab Rs",
+    lbl_theme: "Tema de color",
+    lbl_style: "Estilo de pestañas",
+    lbl_position: "Posición de barra",
+    lbl_height: "Altura (px)",
+    lbl_language: "Idioma",
+    chk_adaptive: "Paleta adaptativa",
+    chk_show_close: "Mostrar botón cerrar (×) en pestañas",
+    chk_multiline: "Permitir múltiples filas de pestañas",
+    chk_wheel_scroll: "Desplazar pestañas con la rueda del ratón",
+    chk_drag_reorder: "Arrastrar y soltar para reordenar",
+    btn_import: "Importar JSON...",
+    btn_export: "Exportar JSON...",
+    btn_reset: "Predeterminados",
+    btn_save: "Guardar Configuración",
+    btn_close: "Cerrar",
+    styles: [
+        "Chrome (Redondeado)",
+        "Fluent (Windows 11)",
+        "Glass 3D (Vidrio)",
+        "Clásico (Rectangular)",
+        "Minimalista (Línea Inferior)",
+    ],
+    positions: ["Superior", "Inferior", "Izquierda", "Derecha"],
+    about_version_k: "Versión",
+    about_version_v: concat!("v", env!("CARGO_PKG_VERSION"), " (Rust + Win32 Fluent)"),
+    about_apps_k: "Aplicaciones compatibles",
+    about_apps_v: "Word, Excel, PowerPoint, Access, Project, Visio, Publisher",
+    about_persist_k: "Persistencia",
+    about_persist_v: "Registro de Windows (HKCU\\Software\\OfficeTabRs) y JSON",
+    about_proj_k: "Proyecto",
+    about_proj_v: "OfficeTab Rs — Complemento COM Nativo",
+    status_saved: "✓ Configuración guardada y aplicada a las ventanas de Office.",
+    status_reset: "Predeterminados restaurados (haz clic en Guardar para aplicar).",
+    status_exported: "✓ Configuración exportada a JSON.",
+    status_imported: "✓ Configuración importada, guardada y aplicada.",
+    err_height_int: "La altura de la barra debe ser un número entero.",
+    err_height_range: "La altura de la barra debe estar entre 20 y 64 px.",
+    err_theme_invalid: "Selecciona un tema válido.",
+    err_state_locked: "Estado interno bloqueado.",
+    err_state_uninit: "Estado no inicializado.",
+};
+
+fn normalizar_idioma(lang: &str) -> &'static str {
+    let clean = lang.trim().to_lowercase();
+    if clean.starts_with("en") {
+        "en"
+    } else if clean.starts_with("es") {
+        "es"
+    } else {
+        "pt"
+    }
+}
+
+fn ui_strings(lang: &str) -> &'static UiStrings {
+    match normalizar_idioma(lang) {
+        "en" => &STRINGS_EN,
+        "es" => &STRINGS_ES,
+        _ => &STRINGS_PT,
+    }
+}
+
+fn current_strings() -> &'static UiStrings {
+    let lang = STATE
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.language.clone()))
+        .unwrap_or_else(|| "pt".to_string());
+    ui_strings(&lang)
+}
+
+fn language_options() -> [(&'static str, &'static str); 3] {
+    [
+        ("Português (BR)", "pt"),
+        ("English", "en"),
+        ("Español", "es"),
+    ]
 }
 
 struct UiResources {
@@ -455,22 +731,22 @@ unsafe fn add_control(parent: HWND, dpi: i32, spec: ControlSpec) -> HWND {
     }
 }
 
-fn style_labels() -> [(&'static str, TabStyle); 5] {
+fn style_labels(strings: &'static UiStrings) -> [(&'static str, TabStyle); 5] {
     [
-        ("Chrome (Arredondado)", TabStyle::Chrome),
-        ("Fluent (Windows 11)", TabStyle::Edge),
-        ("Glass 3D (Vidro Fosco)", TabStyle::RightAngle),
-        ("Clássico (Retangular)", TabStyle::LeftRounded),
-        ("Minimalista (Linha Inferior)", TabStyle::RightRounded),
+        (strings.styles[0], TabStyle::Chrome),
+        (strings.styles[1], TabStyle::Edge),
+        (strings.styles[2], TabStyle::RightAngle),
+        (strings.styles[3], TabStyle::LeftRounded),
+        (strings.styles[4], TabStyle::RightRounded),
     ]
 }
 
-fn position_labels() -> [(&'static str, u32); 4] {
+fn position_labels(strings: &'static UiStrings) -> [(&'static str, u32); 4] {
     [
-        ("Superior (Topo)", 0),
-        ("Inferior (Base)", 1),
-        ("Esquerda", 2),
-        ("Direita", 3),
+        (strings.positions[0], 0),
+        (strings.positions[1], 1),
+        (strings.positions[2], 2),
+        (strings.positions[3], 3),
     ]
 }
 
@@ -500,6 +776,8 @@ unsafe fn update_section_visibility(hwnd: HWND, section: Section) {
             ID_POSITION,
             ID_LBL_HEIGHT,
             ID_HEIGHT,
+            ID_LBL_LANGUAGE,
+            ID_LANGUAGE,
             ID_ADAPTIVE,
         ];
         let behavior_ids = [
@@ -555,8 +833,72 @@ unsafe fn update_section_visibility(hwnd: HWND, section: Section) {
     }
 }
 
+/// Atualiza todos os textos da janela e controles ao trocar o idioma da interface.
+unsafe fn apply_language_to_controls(hwnd: HWND, lang: &str) {
+    unsafe {
+        let s = ui_strings(lang);
+        let title_w = wide(s.win_title);
+        let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+
+        let texts = [
+            (ID_NAV_GERAL, s.nav_geral),
+            (ID_NAV_APARENCIA, s.nav_aparencia),
+            (ID_NAV_COMPORTAMENTO, s.nav_comportamento),
+            (ID_NAV_SOBRE, s.nav_sobre),
+            (ID_TOGGLE_DARK_UI, s.toggle_dark_ui),
+            (ID_LBL_THEME, s.lbl_theme),
+            (ID_LBL_STYLE, s.lbl_style),
+            (ID_LBL_POSITION, s.lbl_position),
+            (ID_LBL_HEIGHT, s.lbl_height),
+            (ID_LBL_LANGUAGE, s.lbl_language),
+            (ID_ADAPTIVE, s.chk_adaptive),
+            (ID_SHOW_CLOSE, s.chk_show_close),
+            (ID_MULTILINE, s.chk_multiline),
+            (ID_WHEEL_SCROLL, s.chk_wheel_scroll),
+            (ID_DRAG_REORDER, s.chk_drag_reorder),
+            (ID_IMPORT, s.btn_import),
+            (ID_EXPORT, s.btn_export),
+            (ID_RESET, s.btn_reset),
+            (ID_SAVE, s.btn_save),
+            (ID_CLOSE, s.btn_close),
+        ];
+        for (id, txt) in texts {
+            if let Ok(ctrl) = GetDlgItem(hwnd, id) {
+                let tw = wide(txt);
+                let _ = SetWindowTextW(ctrl, PCWSTR(tw.as_ptr()));
+            }
+        }
+
+        // Atualiza rótulos dos combos de estilo e posição preservando a seleção atual
+        if let Ok(combo_style) = GetDlgItem(hwnd, ID_STYLE) {
+            let sel = SendMessageW(combo_style, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0);
+            let _ = SendMessageW(combo_style, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
+            for (label, _) in &style_labels(s) {
+                let w = wide(label);
+                let _ = SendMessageW(combo_style, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+            }
+            let _ = SendMessageW(combo_style, CB_SETCURSEL, WPARAM(sel as usize), LPARAM(0));
+        }
+
+        if let Ok(combo_pos) = GetDlgItem(hwnd, ID_POSITION) {
+            let sel = SendMessageW(combo_pos, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0);
+            let _ = SendMessageW(combo_pos, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
+            for (label, _) in &position_labels(s) {
+                let w = wide(label);
+                let _ = SendMessageW(combo_pos, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+            }
+            let _ = SendMessageW(combo_pos, CB_SETCURSEL, WPARAM(sel as usize), LPARAM(0));
+        }
+
+        let _ = InvalidateRect(hwnd, None, true);
+    }
+}
+
 unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
     unsafe {
+        let lang = normalizar_idioma(&config.general.language);
+        let strings = ui_strings(lang);
+
         let combo_theme = GetDlgItem(hwnd, ID_THEME).unwrap_or_default();
         let _ = SendMessageW(combo_theme, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
         let presets = Theme::presets();
@@ -572,7 +914,7 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
 
         let combo_style = GetDlgItem(hwnd, ID_STYLE).unwrap_or_default();
         let _ = SendMessageW(combo_style, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
-        let styles = style_labels();
+        let styles = style_labels(strings);
         for (label, _) in &styles {
             let w = wide(label);
             let _ = SendMessageW(combo_style, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
@@ -585,7 +927,7 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
 
         let combo_pos = GetDlgItem(hwnd, ID_POSITION).unwrap_or_default();
         let _ = SendMessageW(combo_pos, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
-        let positions = position_labels();
+        let positions = position_labels(strings);
         for (label, _) in &positions {
             let w = wide(label);
             let _ = SendMessageW(combo_pos, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
@@ -596,24 +938,39 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
             .unwrap_or(0);
         let _ = SendMessageW(combo_pos, CB_SETCURSEL, WPARAM(selected_pos), LPARAM(0));
 
+        let combo_lang = GetDlgItem(hwnd, ID_LANGUAGE).unwrap_or_default();
+        let _ = SendMessageW(combo_lang, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
+        let langs = language_options();
+        for (label, _) in &langs {
+            let w = wide(label);
+            let _ = SendMessageW(combo_lang, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+        }
+        let selected_lang = langs
+            .iter()
+            .position(|(_, code)| *code == lang)
+            .unwrap_or(0);
+        let _ = SendMessageW(combo_lang, CB_SETCURSEL, WPARAM(selected_lang), LPARAM(0));
+
         let height = wide(&config.general.tab_bar_height.to_string());
         let _ = SetWindowTextW(GetDlgItem(hwnd, ID_HEIGHT).unwrap_or_default(), PCWSTR(height.as_ptr()));
 
         if let Ok(mut guard) = STATE.lock()
             && let Some(st) = guard.as_mut()
         {
+            st.language = lang.to_string();
             st.adaptive = config.general.adaptive_theme_by_app;
             st.show_close = config.general.show_close_button;
             st.multiline = config.general.multiline_tabs;
             st.wheel_scroll = config.general.mouse_wheel_scroll;
             st.drag_reorder = config.general.drag_drop_reorder;
         }
-        let _ = InvalidateRect(hwnd, None, false);
+        apply_language_to_controls(hwnd, lang);
     }
 }
 
 unsafe fn read_form_into_config(hwnd: HWND) -> Result<OfficeTabConfig, String> {
     unsafe {
+        let strings = current_strings();
         let height_hwnd = GetDlgItem(hwnd, ID_HEIGHT).unwrap_or_default();
         let length = GetWindowTextLengthW(height_hwnd).max(0) as usize;
         let mut value = vec![0u16; length + 1];
@@ -621,9 +978,9 @@ unsafe fn read_form_into_config(hwnd: HWND) -> Result<OfficeTabConfig, String> {
         let height = String::from_utf16_lossy(&value[..length])
             .trim()
             .parse::<i32>()
-            .map_err(|_| "A altura da barra deve ser um número inteiro.".to_string())?;
+            .map_err(|_| strings.err_height_int.to_string())?;
         if !(20..=64).contains(&height) {
-            return Err("A altura da barra deve estar entre 20 e 64 px.".to_string());
+            return Err(strings.err_height_range.to_string());
         }
 
         let selected_theme = SendMessageW(
@@ -637,7 +994,7 @@ unsafe fn read_form_into_config(hwnd: HWND) -> Result<OfficeTabConfig, String> {
         let mut theme = presets
             .get(selected_theme.max(0) as usize)
             .cloned()
-            .ok_or_else(|| "Selecione um tema válido.".to_string())?;
+            .ok_or_else(|| strings.err_theme_invalid.to_string())?;
 
         let selected_style = SendMessageW(
             GetDlgItem(hwnd, ID_STYLE).unwrap_or_default(),
@@ -646,7 +1003,7 @@ unsafe fn read_form_into_config(hwnd: HWND) -> Result<OfficeTabConfig, String> {
             LPARAM(0),
         )
         .0;
-        if let Some((_, style)) = style_labels().get(selected_style.max(0) as usize) {
+        if let Some((_, style)) = style_labels(strings).get(selected_style.max(0) as usize) {
             theme.style = *style;
         }
 
@@ -657,19 +1014,33 @@ unsafe fn read_form_into_config(hwnd: HWND) -> Result<OfficeTabConfig, String> {
             LPARAM(0),
         )
         .0;
-        let pos_val = position_labels()
+        let pos_val = position_labels(strings)
             .get(selected_pos.max(0) as usize)
             .map(|(_, v)| *v)
             .unwrap_or(0);
         theme.orientation = TabOrientation::from_u32(pos_val);
 
+        let selected_lang = SendMessageW(
+            GetDlgItem(hwnd, ID_LANGUAGE).unwrap_or_default(),
+            CB_GETCURSEL,
+            WPARAM(0),
+            LPARAM(0),
+        )
+        .0;
+        let lang_code = language_options()
+            .get(selected_lang.max(0) as usize)
+            .map(|(_, code)| *code)
+            .unwrap_or("pt");
+
         let mut guard = STATE
             .lock()
-            .map_err(|_| "Estado interno bloqueado.".to_string())?;
+            .map_err(|_| strings.err_state_locked.to_string())?;
         let st = guard
             .as_mut()
-            .ok_or_else(|| "Estado não inicializado.".to_string())?;
+            .ok_or_else(|| strings.err_state_uninit.to_string())?;
 
+        st.language = lang_code.to_string();
+        st.config.general.language = lang_code.to_string();
         st.config.general.tab_bar_height = height;
         st.config.general.tab_position = pos_val;
         st.config.general.adaptive_theme_by_app = st.adaptive;
@@ -708,7 +1079,7 @@ unsafe fn current_preview_theme(hwnd: HWND) -> (Theme, bool) {
             LPARAM(0),
         )
         .0;
-        if let Some((_, style)) = style_labels().get(selected_style.max(0) as usize) {
+        if let Some((_, style)) = style_labels(current_strings()).get(selected_style.max(0) as usize) {
             theme.style = *style;
         }
         let (show_close, adaptive) = STATE
@@ -806,11 +1177,12 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
         let dpi = res.dpi;
         let (theme, show_close) = current_preview_theme(hwnd);
 
+        let s = current_strings();
         draw_card(hdc, dpi, pal, CONTENT_X, 74, CARD_W, 88);
 
         draw_text_rect(
             hdc,
-            "Pré-visualização ao vivo",
+            s.preview_title,
             res.font_small,
             pal.text_secondary,
             RECT {
@@ -847,9 +1219,9 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
         let _ = DeleteObject(bar_pen);
 
         let tabs = [
-            ("Relatório.docx", true),
-            ("Orçamento.xlsx", false),
-            ("Projeto.pptx", false),
+            (s.preview_doc1, true),
+            (s.preview_doc2, false),
+            (s.preview_doc3, false),
         ];
 
         let mut x = scale(CONTENT_X + 24, dpi);
@@ -1078,7 +1450,7 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
 
         draw_text_rect(
             hdc,
-            "Word — Relatório.docx",
+            s.preview_footer,
             res.font_small,
             pal.text_secondary,
             RECT {
@@ -1320,10 +1692,12 @@ unsafe fn paint_window(hwnd: HWND) {
             FillRect(hdc, &div_rect, div_brush);
             let _ = DeleteObject(div_brush);
 
+            let s = current_strings();
+
             // Título na sidebar
             draw_text_rect(
                 hdc,
-                "Configurações",
+                s.sidebar_settings,
                 res.font_small,
                 pal.text_secondary,
                 RECT {
@@ -1385,7 +1759,7 @@ unsafe fn paint_window(hwnd: HWND) {
 
             draw_text_rect(
                 hdc,
-                "Personalize a aparência e o comportamento das abas no Microsoft Office",
+                s.subtitle,
                 res.font_subtitle,
                 pal.text_secondary,
                 RECT {
@@ -1406,7 +1780,7 @@ unsafe fn paint_window(hwnd: HWND) {
                 draw_card(hdc, dpi, pal, CONTENT_X, 174, CARD_W, 182);
                 draw_text_rect(
                     hdc,
-                    "Aparência e Tema",
+                    s.card_appearance,
                     res.font_section,
                     pal.text_primary,
                     RECT {
@@ -1424,7 +1798,7 @@ unsafe fn paint_window(hwnd: HWND) {
                 draw_card(hdc, dpi, pal, CONTENT_X, card_y, CARD_W, 128);
                 draw_text_rect(
                     hdc,
-                    "Comportamento das Abas",
+                    s.card_behavior,
                     res.font_section,
                     pal.text_primary,
                     RECT {
@@ -1441,7 +1815,7 @@ unsafe fn paint_window(hwnd: HWND) {
                 draw_card(hdc, dpi, pal, CONTENT_X, 74, CARD_W, 210);
                 draw_text_rect(
                     hdc,
-                    "Sobre o OfficeTab Rs",
+                    s.card_about,
                     res.font_section,
                     pal.text_primary,
                     RECT {
@@ -1454,10 +1828,10 @@ unsafe fn paint_window(hwnd: HWND) {
                 );
 
                 let rows = [
-                    ("Versão", concat!("v", env!("CARGO_PKG_VERSION"), " (Rust + Win32 Fluent)")),
-                    ("Aplicativos compatíveis", "Word, Excel, PowerPoint, Access, Project, Visio, Publisher"),
-                    ("Persistência", "Registro do Windows (HKCU\\Software\\OfficeTabRs) e JSON"),
-                    ("Projeto", "OfficeTab Rs — Suplemento COM Nativo"),
+                    (s.about_version_k, s.about_version_v),
+                    (s.about_apps_k, s.about_apps_v),
+                    (s.about_persist_k, s.about_persist_v),
+                    (s.about_proj_k, s.about_proj_v),
                 ];
                 let mut ry = 122;
                 for (k, v) in rows {
@@ -1616,7 +1990,7 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
                 text: "Posição da barra".into(),
                 style: label_style,
                 id: ID_LBL_POSITION,
-                bounds: [CONTENT_X + 16, 278, 180, 18],
+                bounds: [CONTENT_X + 16, 278, 148, 18],
                 font: res.font_small,
             },
         );
@@ -1628,7 +2002,7 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
                 text: String::new(),
                 style: combo_style,
                 id: ID_POSITION,
-                bounds: [CONTENT_X + 16, 300, 180, 160],
+                bounds: [CONTENT_X + 16, 300, 148, 160],
                 font: res.font_body,
             },
         );
@@ -1641,7 +2015,7 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
                 text: "Altura (px)".into(),
                 style: label_style,
                 id: ID_LBL_HEIGHT,
-                bounds: [CONTENT_X + 214, 278, 84, 18],
+                bounds: [CONTENT_X + 176, 278, 64, 18],
                 font: res.font_small,
             },
         );
@@ -1653,7 +2027,32 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
                 text: String::new(),
                 style: WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | WS_BORDER.0 | ES_NUMBER as u32,
                 id: ID_HEIGHT,
-                bounds: [CONTENT_X + 214, 300, 76, 25],
+                bounds: [CONTENT_X + 176, 300, 64, 25],
+                font: res.font_body,
+            },
+        );
+
+        let _ = add_control(
+            hwnd,
+            dpi,
+            ControlSpec {
+                class: w!("STATIC"),
+                text: "Idioma".into(),
+                style: label_style,
+                id: ID_LBL_LANGUAGE,
+                bounds: [CONTENT_X + 252, 278, 130, 18],
+                font: res.font_small,
+            },
+        );
+        let _ = add_control(
+            hwnd,
+            dpi,
+            ControlSpec {
+                class: w!("COMBOBOX"),
+                text: String::new(),
+                style: combo_style,
+                id: ID_LANGUAGE,
+                bounds: [CONTENT_X + 252, 300, 130, 140],
                 font: res.font_body,
             },
         );
@@ -1663,10 +2062,10 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
             dpi,
             ControlSpec {
                 class: w!("BUTTON"),
-                text: "Paleta adaptativa por app Office".into(),
+                text: "Paleta adaptativa".into(),
                 style: owner_btn,
                 id: ID_ADAPTIVE,
-                bounds: [CONTENT_X + 314, 298, 270, 28],
+                bounds: [CONTENT_X + 394, 298, 190, 28],
                 font: res.font_body,
             },
         );
@@ -1778,6 +2177,7 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let config = load_effective_config();
                 if let Ok(mut guard) = STATE.lock() {
                     *guard = Some(FormState {
+                        language: normalizar_idioma(&config.general.language).to_string(),
                         config: config.clone(),
                         ..Default::default()
                     });
@@ -1816,11 +2216,13 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         (ID_THEME, [CONTENT_X + 16, 236, 274, 260], new_res.font_body),
                         (ID_LBL_STYLE, [CONTENT_X + 314, 214, 200, 18], new_res.font_small),
                         (ID_STYLE, [CONTENT_X + 314, 236, 270, 200], new_res.font_body),
-                        (ID_LBL_POSITION, [CONTENT_X + 16, 278, 180, 18], new_res.font_small),
-                        (ID_POSITION, [CONTENT_X + 16, 300, 180, 160], new_res.font_body),
-                        (ID_LBL_HEIGHT, [CONTENT_X + 214, 278, 84, 18], new_res.font_small),
-                        (ID_HEIGHT, [CONTENT_X + 214, 300, 76, 25], new_res.font_body),
-                        (ID_ADAPTIVE, [CONTENT_X + 314, 298, 270, 28], new_res.font_body),
+                        (ID_LBL_POSITION, [CONTENT_X + 16, 278, 148, 18], new_res.font_small),
+                        (ID_POSITION, [CONTENT_X + 16, 300, 148, 160], new_res.font_body),
+                        (ID_LBL_HEIGHT, [CONTENT_X + 176, 278, 64, 18], new_res.font_small),
+                        (ID_HEIGHT, [CONTENT_X + 176, 300, 64, 25], new_res.font_body),
+                        (ID_LBL_LANGUAGE, [CONTENT_X + 252, 278, 130, 18], new_res.font_small),
+                        (ID_LANGUAGE, [CONTENT_X + 252, 300, 130, 140], new_res.font_body),
+                        (ID_ADAPTIVE, [CONTENT_X + 394, 298, 190, 28], new_res.font_body),
                         (ID_IMPORT, [CONTENT_X, 526, 118, 34], new_res.font_body),
                         (ID_EXPORT, [CONTENT_X + 126, 526, 118, 34], new_res.font_body),
                         (ID_RESET, [CONTENT_X + 252, 526, 84, 34], new_res.font_body),
@@ -1939,6 +2341,27 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
+                if id == ID_LANGUAGE && code == CBN_SELCHANGE {
+                    let sel = SendMessageW(
+                        GetDlgItem(hwnd, ID_LANGUAGE).unwrap_or_default(),
+                        CB_GETCURSEL,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                    .0;
+                    let lang_code = language_options()
+                        .get(sel.max(0) as usize)
+                        .map(|(_, code)| *code)
+                        .unwrap_or("pt");
+                    if let Ok(mut guard) = STATE.lock()
+                        && let Some(st) = guard.as_mut()
+                    {
+                        st.language = lang_code.to_string();
+                        st.config.general.language = lang_code.to_string();
+                    }
+                    apply_language_to_controls(hwnd, lang_code);
+                    return LRESULT(0);
+                }
 
                 match id {
                     ID_NAV_GERAL | ID_NAV_APARENCIA | ID_NAV_COMPORTAMENTO | ID_NAV_SOBRE => {
@@ -1990,19 +2413,19 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     ID_SAVE => match read_form_into_config(hwnd).and_then(|cfg| save_effective_config(&cfg).map_err(|e| e.to_string())) {
                         Ok(()) => {
                             notify_office_windows();
-                            set_status(hwnd, "✓ Configurações salvas e aplicadas às janelas do Office.", false);
+                            set_status(hwnd, current_strings().status_saved, false);
                         }
                         Err(err) => set_status(hwnd, &format!("✕ {err}"), true),
                     },
                     ID_RESET => {
                         let defaults = OfficeTabConfig::default();
                         populate_form(hwnd, &defaults);
-                        set_status(hwnd, "Padrões restaurados no formulário (clique em Salvar para aplicar).", false);
+                        set_status(hwnd, current_strings().status_reset, false);
                     }
                     ID_EXPORT => {
                         if let Some(path) = choose_json_file(hwnd, true) {
                             match read_form_into_config(hwnd).and_then(|cfg| export_config_to_file(&cfg, &path).map_err(|e| e.to_string())) {
-                                Ok(()) => set_status(hwnd, "✓ Configuração exportada para JSON.", false),
+                                Ok(()) => set_status(hwnd, current_strings().status_exported, false),
                                 Err(err) => set_status(hwnd, &format!("✕ {err}"), true),
                             }
                         }
@@ -2021,7 +2444,7 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                         }
                                         populate_form(hwnd, &imported);
                                         notify_office_windows();
-                                        set_status(hwnd, "✓ Configuração importada, salva e aplicada.", false);
+                                        set_status(hwnd, current_strings().status_imported, false);
                                     }
                                 }
                                 Err(err) => set_status(hwnd, &format!("✕ {err}"), true),
