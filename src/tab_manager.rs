@@ -1486,29 +1486,34 @@ impl TabManager {
                 ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
             };
 
-            // Desenha a forma da aba fiel ao estilo Office Tab (Word suave, Excel trapézio, PowerPoint angular)
+            // Desenha a forma da aba conforme o estilo configurado (theme.style)
             let desenhar_forma_aba = |hdc: HDC, r: RECT, bg_rgb: u32, border_rgb: u32, border_w: i32| {
                 let pen = CreatePen(PS_SOLID, border_w, COLORREF(crate::theme::Theme::to_colorref(border_rgb)));
                 let brush = CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(bg_rgb)));
                 let old_pen = SelectObject(hdc, pen);
                 let old_brush = SelectObject(hdc, brush);
-                match app_tipo {
-                    TipoAppOffice::PowerPoint => {
-                        let slope = dpi_scale(8).min((r.right - r.left) / 4);
-                        let pts = [
-                            POINT { x: r.left, y: r.bottom },
-                            POINT { x: r.left + slope, y: r.top },
-                            POINT { x: r.right - slope, y: r.top },
-                            POINT { x: r.right, y: r.bottom },
-                        ];
-                        let _ = Polygon(hdc, &pts);
+                match theme.style {
+                    crate::theme::TabStyle::Chrome => {
+                        let radius = dpi_scale(8).max(6);
+                        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom + radius / 2, radius, radius);
                     }
-                    TipoAppOffice::Excel => {
-                        let radius = dpi_scale(6).max(4);
+                    crate::theme::TabStyle::Edge => {
+                        // Fluent (Windows 11): cápsula flutuante
+                        let radius = dpi_scale(10).max(8);
+                        let _ = RoundRect(hdc, r.left, r.top + 1, r.right, r.bottom - 1, radius, radius);
+                    }
+                    crate::theme::TabStyle::RightAngle => {
+                        // Glass 3D (Vidro Fosco)
+                        let radius = dpi_scale(7).max(5);
                         let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
                     }
-                    _ => {
-                        let radius = dpi_scale(8).max(6);
+                    crate::theme::TabStyle::LeftRounded => {
+                        // Clássico (Retangular)
+                        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, 0, 0);
+                    }
+                    crate::theme::TabStyle::RightRounded => {
+                        // Minimalista (Linha Inferior)
+                        let radius = dpi_scale(6).max(4);
                         let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
                     }
                 }
@@ -1618,7 +1623,166 @@ impl TabManager {
                     )
                 };
 
-                desenhar_forma_aba(draw.hdc, pill_rc, bg_color, border_rgb, border_w);
+                match theme.style {
+                    crate::theme::TabStyle::Chrome => {
+                        if selected || hot || cor_etiqueta.is_some() {
+                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                        } else {
+                            let div_pad = dpi_scale(6);
+                            let pen_d = CreatePen(
+                                PS_SOLID,
+                                1,
+                                COLORREF(crate::theme::Theme::to_colorref(theme.tab_border)),
+                            );
+                            let old_pd = SelectObject(draw.hdc, pen_d);
+                            let _ = RoundRect(
+                                draw.hdc,
+                                pill_rc.right - 1,
+                                pill_rc.top + div_pad,
+                                pill_rc.right,
+                                pill_rc.bottom - div_pad,
+                                0,
+                                0,
+                            );
+                            let _ = SelectObject(draw.hdc, old_pd);
+                            let _ = DeleteObject(pen_d);
+                        }
+                    }
+                    crate::theme::TabStyle::Edge => {
+                        // Fluent (Windows 11): cápsula flutuante com sombra leve na ativa
+                        if selected {
+                            let shadow_rc = RECT {
+                                left: pill_rc.left + 1,
+                                top: pill_rc.top + 2,
+                                right: pill_rc.right - 1,
+                                bottom: pill_rc.bottom + 1,
+                            };
+                            desenhar_forma_aba(
+                                draw.hdc,
+                                shadow_rc,
+                                escurecer_cor(theme.bar_background, 18),
+                                escurecer_cor(theme.bar_background, 18),
+                                1,
+                            );
+                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                        } else if hot || cor_etiqueta.is_some() {
+                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                        } else {
+                            let div_pad = dpi_scale(6);
+                            let pen_d = CreatePen(
+                                PS_SOLID,
+                                1,
+                                COLORREF(crate::theme::Theme::to_colorref(theme.tab_border)),
+                            );
+                            let old_pd = SelectObject(draw.hdc, pen_d);
+                            let _ = RoundRect(
+                                draw.hdc,
+                                pill_rc.right - 1,
+                                pill_rc.top + div_pad,
+                                pill_rc.right,
+                                pill_rc.bottom - div_pad,
+                                0,
+                                0,
+                            );
+                            let _ = SelectObject(draw.hdc, old_pd);
+                            let _ = DeleteObject(pen_d);
+                        }
+                    }
+                    crate::theme::TabStyle::RightAngle => {
+                        // Glass 3D (Vidro Fosco): halo sutil de cor e brilho especular
+                        let glass_bg = if selected {
+                            misturar_com_branco(accent_color, 0.86)
+                        } else if hot {
+                            misturar_com_branco(accent_color, 0.90)
+                        } else {
+                            misturar_com_branco(bg_color, 0.35)
+                        };
+                        let glass_border = if selected {
+                            misturar_com_branco(accent_color, 0.55)
+                        } else {
+                            theme.tab_border
+                        };
+                        desenhar_forma_aba(draw.hdc, pill_rc, glass_bg, glass_border, 1);
+                        let spec_pen = CreatePen(
+                            PS_SOLID,
+                            1,
+                            COLORREF(crate::theme::Theme::to_colorref(0x00FFFFFF)),
+                        );
+                        let old_sp = SelectObject(draw.hdc, spec_pen);
+                        let _ = RoundRect(
+                            draw.hdc,
+                            pill_rc.left + dpi_scale(4),
+                            pill_rc.top + 1,
+                            pill_rc.right - dpi_scale(4),
+                            pill_rc.top + 2,
+                            0,
+                            0,
+                        );
+                        let _ = SelectObject(draw.hdc, old_sp);
+                        let _ = DeleteObject(spec_pen);
+                    }
+                    crate::theme::TabStyle::LeftRounded => {
+                        // Clássico (Retangular): bordas definidas + faixa de destaque no topo da aba ativa
+                        desenhar_forma_aba(draw.hdc, pill_rc, bg_color, theme.tab_border, 1);
+                        if selected {
+                            let line_h = dpi_scale(3).max(2);
+                            let top_brush =
+                                CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(accent_color)));
+                            let pen_t = CreatePen(
+                                PS_SOLID,
+                                1,
+                                COLORREF(crate::theme::Theme::to_colorref(accent_color)),
+                            );
+                            let old_pt = SelectObject(draw.hdc, pen_t);
+                            let old_bt = SelectObject(draw.hdc, top_brush);
+                            let _ = RoundRect(
+                                draw.hdc,
+                                pill_rc.left,
+                                pill_rc.top,
+                                pill_rc.right,
+                                pill_rc.top + line_h,
+                                0,
+                                0,
+                            );
+                            let _ = SelectObject(draw.hdc, old_bt);
+                            let _ = SelectObject(draw.hdc, old_pt);
+                            let _ = DeleteObject(top_brush);
+                            let _ = DeleteObject(pen_t);
+                        }
+                    }
+                    crate::theme::TabStyle::RightRounded => {
+                        // Minimalista (Linha Inferior): sem caixas, apenas linha arredondada na base da aba ativa
+                        if hot || cor_etiqueta.is_some() {
+                            desenhar_forma_aba(draw.hdc, pill_rc, bg_color, bg_color, 1);
+                        }
+                        if selected {
+                            let line_h = dpi_scale(3).max(2);
+                            let line_pad = dpi_scale(4);
+                            let bot_brush =
+                                CreateSolidBrush(COLORREF(crate::theme::Theme::to_colorref(accent_color)));
+                            let pen_b = CreatePen(
+                                PS_SOLID,
+                                1,
+                                COLORREF(crate::theme::Theme::to_colorref(accent_color)),
+                            );
+                            let old_pb = SelectObject(draw.hdc, pen_b);
+                            let old_bb = SelectObject(draw.hdc, bot_brush);
+                            let _ = RoundRect(
+                                draw.hdc,
+                                pill_rc.left + line_pad,
+                                pill_rc.bottom - line_h,
+                                (pill_rc.right - line_pad).max(pill_rc.left + line_pad + 4),
+                                pill_rc.bottom,
+                                2,
+                                2,
+                            );
+                            let _ = SelectObject(draw.hdc, old_bb);
+                            let _ = SelectObject(draw.hdc, old_pb);
+                            let _ = DeleteObject(bot_brush);
+                            let _ = DeleteObject(pen_b);
+                        }
+                    }
+                }
 
                 // Detalhes nativos das abas de planilha do Excel:
                 // linha verde na base da aba ativa e divisor '|' à direita nas inativas
@@ -1687,10 +1851,7 @@ impl TabManager {
                     TipoAppOffice::Publisher => (0x00008272, b'B' as u16),
                     TipoAppOffice::Desconhecido => (0x00185ABD, b'D' as u16),
                 };
-                let slope_offset = match app_tipo {
-                    TipoAppOffice::PowerPoint => dpi_scale(8),
-                    _ => dpi_scale(3),
-                };
+                let slope_offset = dpi_scale(3);
                 let badge_size = dpi_scale(15).max(12);
                 let badge_x = pill_rc.left + slope_offset + dpi_scale(5);
                 let badge_y = pill_rc.top + (pill_rc.bottom - pill_rc.top - badge_size) / 2;
