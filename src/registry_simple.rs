@@ -16,7 +16,6 @@
 //!
 //! Registro COM e integração com Microsoft Office no Registro do Windows.
 
-use std::path::PathBuf;
 use windows::Win32::Foundation::WIN32_ERROR;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_OPEN_CREATE_OPTIONS, REG_SAM_FLAGS, REG_SZ,
@@ -73,7 +72,7 @@ fn criar_chave(hkey_raiz: HKEY, subkey: &str) -> Result<HKEY> {
             0,
             None,
             REG_OPEN_CREATE_OPTIONS(0),
-            REG_SAM_FLAGS(0x00020006), // KEY_WRITE | KEY_READ
+            REG_SAM_FLAGS(0x0002001F), // KEY_WRITE | KEY_READ
             None,
             &mut hkey_resultado,
             None,
@@ -142,8 +141,7 @@ fn definir_valor_dword(hkey: HKEY, nome: &str, valor: u32) -> Result<()> {
 /// Registra o servidor COM no escopo do usuário atual (HKCU).
 pub fn register_server() -> Result<()> {
     let clsid_str = formatar_clsid();
-    let dll_path = crate::utils::get_current_module_path()
-        .unwrap_or_else(|_| PathBuf::from("officetab_rs.dll"));
+    let dll_path = crate::utils::get_current_module_path()?;
     let dll_path_str = dll_path.to_string_lossy().to_string();
 
     struct RegKey(HKEY);

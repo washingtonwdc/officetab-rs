@@ -2,6 +2,21 @@
 
 Todas as alterações notáveis deste projeto estão documentadas neste arquivo, seguindo o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.3.3] - 2026-12-14
+
+### Corrigido
+- **Tema do Office, Posicionamento e Renderização de UI (`tab_manager.rs`, `tab_control.rs`):**
+  - Detecção do tema real do Office via `HKCU\Software\Microsoft\Office\16.0\Common\UI Theme` (com fallback em `AppsUseLightTheme`) e validação `pixel_compativel_com_tema_office` rejeitando sombras da Ribbon (`0x828282`) e barras amarelas de aviso (`0xD6FAFF`), além de `y_base.max(0)` em `pintar_faixa_fundo_pai`.
+  - Removido falso positivo de modo Apresentação de Slides no PowerPoint (`paneClassDC` removido de `encontrar_fullpage_ou_screen`).
+  - Eliminada lacuna branca de 7px abaixo da Ribbon no Word e PowerPoint priorizando `MsoCommandBarDock` e `NetUIHWND` sobre `DropShadow` em `calcular_y_ribbon`.
+  - Removida retenção de lock (`GLOBAL_TAB_MANAGER`) em chamadas Win32 reentrantes (`preparar_destroy` + `executar_destroy_actions_fora_lock` e refatoração de `despachar_inicializar` com `try_lock()`).
+  - Corrigido clique no botão `×` em abas inativas interceptando `WM_LBUTTONDOWN` em `tab_control.rs` (respeitando `show_close_button`) sem disparar `TCN_SELCHANGE`.
+  - Proteção contra panic de `clamp` em telas High-DPI (`max_y = (altura_cliente - escala(40)).max(min_y)`), suporte à Barra de Fórmulas multilinha no Excel, remoção de `EXCEL2` de `CLASSES_DOC`, escala DPI em `calcular_altura_status_bar`, `SetWindowRgn(..., false)` assíncrono e `RedrawWindow` com `RDW_ALLCHILDREN` para evitar rastros visuais.
+- **COM, Persistência, Licença, Registro e Instalador (`com_addin_simple.rs`, `persistence.rs`, `license.rs`, `registry_simple.rs`, `Instalar-OfficeTab.ps1`):**
+  - Guardas `this.is_null()` -> `E_POINTER` em `OnConnection`/`OnDisconnection`, propagação de erros de `app.initialize()`, `Drop for AddinInstance`, preenchimento de `DISPID_UNKNOWN` em `GetIDsOfNames`, conversão segura de `BSTR` via `transmute`, validação de extensões conhecidas do Office (`EXTENSOES_OFFICE`) e suporte a `Projects` (`.mpp`/`.mpt`).
+  - Isolamento de testes de registro em `persistence.rs` e `license.rs` em subchaves dedicadas por PID, propagação de erros de serialização/escrita e criação de diretório pai + contador atômico em `write_file_atomic`.
+  - Propagação de erro em `get_current_module_path()` e correção de `REG_SAM_FLAGS` em `registry_simple.rs`; remoção de caminhos hardcoded, adição de `CLSID\{GUID}\ProgID` e fallback `WOW6432Node` em `Instalar-OfficeTab.ps1`.
+
 ## [0.3.2] - 2026-12-14
 
 ### Corrigido

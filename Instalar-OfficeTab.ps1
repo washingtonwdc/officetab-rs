@@ -13,9 +13,7 @@ $ErrorActionPreference = "Stop"
 if (-not $DllPath) {
     $candidatos = @(
         (Join-Path $PSScriptRoot "officetab_rs.dll"),
-        (Join-Path $PSScriptRoot "target\release\officetab_rs.dll"),
-        "C:\Users\washi\officetab-rs\target\release\officetab_rs.dll",
-        "C:\Users\washi\officetab-rs\officetab_rs.dll"
+        (Join-Path $PSScriptRoot "target\release\officetab_rs.dll")
     )
     foreach ($cand in $candidatos) {
         if (Test-Path $cand) {
@@ -52,6 +50,9 @@ try {
             Write-Host "[INFO] Arquitetura da DLL: $dllArch" -ForegroundColor Cyan
 
             $c2rPlatform = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration" -Name "Platform" -ErrorAction SilentlyContinue).Platform
+            if (-not $c2rPlatform) {
+                $c2rPlatform = (Get-ItemProperty -Path "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\ClickToRun\Configuration" -Name "Platform" -ErrorAction SilentlyContinue).Platform
+            }
             if ($c2rPlatform -and (($c2rPlatform -eq "x86" -and $dllArch -eq "x64") -or ($c2rPlatform -eq "x64" -and $dllArch -eq "x86"))) {
                 Write-Warning "Incompatibilidade de arquitetura detectada: Office instalado e '$c2rPlatform', mas a DLL e '$dllArch'. O suplemento nao carregara no Office."
             }
@@ -88,6 +89,10 @@ $ClsidPath = "HKCU:\Software\Classes\CLSID\$Clsid"
 New-Item -Path $ClsidPath -Force | Out-Null
 Set-ItemProperty -Path $ClsidPath -Name "(Default)" -Value $Descricao
 Set-ItemProperty -Path $ClsidPath -Name "ProgID" -Value $ProgId
+
+$ClsidProgIdPath = "$ClsidPath\ProgID"
+New-Item -Path $ClsidProgIdPath -Force | Out-Null
+Set-ItemProperty -Path $ClsidProgIdPath -Name "(Default)" -Value $ProgId
 
 $InprocPath = "$ClsidPath\InprocServer32"
 New-Item -Path $InprocPath -Force | Out-Null

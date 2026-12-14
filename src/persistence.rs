@@ -19,9 +19,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_OPEN_CREATE_OPTIONS, REG_SAM_FLAGS, REG_SZ,
     RRF_RT_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW,
@@ -671,9 +674,9 @@ impl Drop for RegKeyGuard {
     }
 }
 
-/// Chave de registro base
-fn get_reg_key(path: &str) -> String {
-    format!(r"{}\{}", REG_ROOT, path)
+/// Chave de registro sob uma raiz arbitrária
+fn get_reg_key_at(root: &str, path: &str) -> String {
+    format!(r"{}\{}", root, path)
 }
 
 /// Cria ou abre uma chave de registro com permissão de leitura e escrita.
@@ -860,14 +863,14 @@ fn get_dword_value(hkey: HKEY, name: &str) -> Result<u32> {
     }
 }
 
-/// Salva a configuração completa no registro
-pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
+/// Salva a configuração completa no registro sob uma raiz específica.
+fn save_config_at(root: &str, config: &OfficeTabConfig) -> Result<()> {
     validate_config(config).map_err(|error| {
         windows::core::Error::new(windows::core::HRESULT(0x80070057u32 as i32), error)
     })?;
     // General
     {
-        let k_general = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_GENERAL))?;
+        let k_general = create_key(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_GENERAL))?;
         let g = &config.general;
         set_dword_value(k_general.0, "TabBarHeight", g.tab_bar_height as u32)?;
         set_dword_value(k_general.0, "MultilineTabs", g.multiline_tabs as u32)?;
@@ -888,7 +891,7 @@ pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
 
     // Theme
     {
-        let k_theme = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_THEME))?;
+        let k_theme = create_key(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_THEME))?;
         let t = &config.theme;
         set_string_value(k_theme.0, Some("Name"), &t.name)?;
         set_dword_value(k_theme.0, "ActiveTabBg", t.active_tab_bg)?;
@@ -929,7 +932,7 @@ pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
 
     // Shortcuts
     {
-        let k_shortcuts = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_SHORTCUTS))?;
+        let k_shortcuts = create_key(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_SHORTCUTS))?;
         let s = &config.shortcuts;
         set_string_value(k_shortcuts.0, Some("NewTab"), &s.new_tab)?;
         set_string_value(k_shortcuts.0, Some("CloseTab"), &s.close_tab)?;
@@ -941,7 +944,7 @@ pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
 
     // Favorites: recria a subchave para remover entradas antigas/órfãs
     {
-        let fav_subkey = get_reg_key(REG_FAVORITES);
+        let fav_subkey = get_reg_key_at(root, REG_FAVORITES);
         unsafe {
             let utf16: Vec<u16> = fav_subkey
                 .encode_utf16()
@@ -953,34 +956,53 @@ pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
         for (name, path) in &config.favorites {
             set_string_value(k_fav.0, Some(name), path)?;
         }
-        if let Ok(json_fav) = serde_json::to_string(&config.favorite_items) {
-            set_string_value(k_fav.0, Some("__ItemsJson__"), &json_fav)?;
-        }
+        let json_fav = serde_json::to_string(&config.favorite_items).map_err(|e| {
+            windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                format!("JSON error (favorite_items): {}", e),
+            )
+        })?;
+        set_string_value(k_fav.0, Some("__ItemsJson__"), &json_fav)?;
     }
 
     // Recent Documents
-    if let Ok(k_rec) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_RECENT))
-        && let Ok(json_rec) = serde_json::to_string(&config.recent_documents)
     {
-        let _ = set_string_value(k_rec.0, Some("RecentList"), &json_rec);
+        let k_rec = create_key(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_RECENT))?;
+        let json_rec = serde_json::to_string(&config.recent_documents).map_err(|e| {
+            windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                format!("JSON error (recent_documents): {}", e),
+            )
+        })?;
+        set_string_value(k_rec.0, Some("RecentList"), &json_rec)?;
     }
 
     // Tab Groups
-    if let Ok(k_groups) = create_key(HKEY_CURRENT_USER, &get_reg_key(REG_TAB_GROUPS))
-        && let Ok(json_groups) = serde_json::to_string(&config.tab_groups)
     {
-        let _ = set_string_value(k_groups.0, Some("GroupsList"), &json_groups);
+        let k_groups = create_key(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_TAB_GROUPS))?;
+        let json_groups = serde_json::to_string(&config.tab_groups).map_err(|e| {
+            windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                format!("JSON error (tab_groups): {}", e),
+            )
+        })?;
+        set_string_value(k_groups.0, Some("GroupsList"), &json_groups)?;
     }
 
     Ok(())
 }
 
-/// Carrega a configuração do registro (ou retorna padrão se não existir)
-pub fn load_config() -> OfficeTabConfig {
+/// Salva a configuração completa no registro
+pub fn save_config(config: &OfficeTabConfig) -> Result<()> {
+    save_config_at(REG_ROOT, config)
+}
+
+/// Carrega a configuração do registro sob uma raiz específica (ou retorna padrão se não existir).
+fn load_config_at(root: &str) -> OfficeTabConfig {
     let mut config = OfficeTabConfig::default();
 
     // General
-    if let Ok(k_general) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_GENERAL)) {
+    if let Ok(k_general) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_GENERAL)) {
         let g = &mut config.general;
         if let Ok(v) = get_dword_value(k_general.0, "TabBarHeight") {
             g.tab_bar_height = v as i32;
@@ -1018,7 +1040,7 @@ pub fn load_config() -> OfficeTabConfig {
     }
 
     // Theme
-    if let Ok(k_theme) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_THEME)) {
+    if let Ok(k_theme) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_THEME)) {
         let t = &mut config.theme;
         if let Ok(v) = get_string_value(k_theme.0, "Name") {
             t.name = v;
@@ -1092,7 +1114,7 @@ pub fn load_config() -> OfficeTabConfig {
     }
 
     // Shortcuts
-    if let Ok(k_shortcuts) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_SHORTCUTS)) {
+    if let Ok(k_shortcuts) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_SHORTCUTS)) {
         let s = &mut config.shortcuts;
         if let Ok(v) = get_string_value(k_shortcuts.0, "NewTab") {
             s.new_tab = v;
@@ -1115,7 +1137,7 @@ pub fn load_config() -> OfficeTabConfig {
     }
 
     // Favorites
-    if let Ok(k_fav) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_FAVORITES))
+    if let Ok(k_fav) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_FAVORITES))
         && let Ok(json_fav) = get_string_value(k_fav.0, "__ItemsJson__")
         && let Ok(items) = serde_json::from_str::<Vec<FavoriteItem>>(&json_fav)
     {
@@ -1128,7 +1150,7 @@ pub fn load_config() -> OfficeTabConfig {
     }
 
     // Recent Documents
-    if let Ok(k_rec) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_RECENT))
+    if let Ok(k_rec) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_RECENT))
         && let Ok(json_rec) = get_string_value(k_rec.0, "RecentList")
         && let Ok(recent) = serde_json::from_str::<Vec<RecentDocument>>(&json_rec)
     {
@@ -1136,7 +1158,7 @@ pub fn load_config() -> OfficeTabConfig {
     }
 
     // Tab Groups
-    if let Ok(k_groups) = open_key_read(HKEY_CURRENT_USER, &get_reg_key(REG_TAB_GROUPS))
+    if let Ok(k_groups) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_TAB_GROUPS))
         && let Ok(json_groups) = get_string_value(k_groups.0, "GroupsList")
         && let Ok(groups) = serde_json::from_str::<HashMap<String, TabGroup>>(&json_groups)
     {
@@ -1174,13 +1196,37 @@ pub fn load_config() -> OfficeTabConfig {
     config
 }
 
+/// Carrega a configuração do registro (ou retorna padrão se não existir)
+pub fn load_config() -> OfficeTabConfig {
+    load_config_at(REG_ROOT)
+}
+
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// Escreve conteúdo em arquivo de forma atômica via arquivo temporário no mesmo diretório.
 fn write_file_atomic(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                format!("IO error (create_dir_all): {}", e),
+            )
+        })?;
+    }
+
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("officetab.tmp");
-    let tmp_path = path.with_file_name(format!(".{}.tmp.{}", file_name, std::process::id()));
+    let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(
+        ".{}.tmp.{}.{}",
+        file_name,
+        std::process::id(),
+        seq
+    ));
 
     std::fs::write(&tmp_path, contents).map_err(|e| {
         windows::core::Error::new(
@@ -1296,10 +1342,10 @@ pub fn import_favorites_from_file(config: &mut OfficeTabConfig, path: &Path) -> 
     Ok(())
 }
 
-/// Remove toda a configuração do registro (desinstalação limpa)
-pub fn clear_config() -> Result<()> {
+/// Remove toda a configuração sob uma raiz específica do registro.
+fn clear_config_at(root: &str) -> Result<()> {
     unsafe {
-        let sub = format!("{}\0", REG_ROOT);
+        let sub = format!("{}\0", root);
         let utf16: Vec<u16> = sub.encode_utf16().collect();
         let status = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
         if status != WIN32_ERROR(0)
@@ -1310,6 +1356,11 @@ pub fn clear_config() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Remove toda a configuração do registro (desinstalação limpa)
+pub fn clear_config() -> Result<()> {
+    clear_config_at(REG_ROOT)
 }
 
 #[cfg(test)]
@@ -1528,6 +1579,7 @@ mod tests {
 
     #[test]
     fn test_save_and_load_registry() {
+        let test_root = format!(r"Software\OfficeTabRs\Test_Persistence_{}", std::process::id());
         let mut custom = OfficeTabConfig::default();
         custom.general.tab_bar_height = 36;
         custom.general.language = "es".to_string();
@@ -1535,11 +1587,11 @@ mod tests {
         custom.theme = Theme::dark();
         custom.add_favorite("Planilha", "C:\\Planilha.xlsx");
 
-        // Salvar no registro
-        assert!(save_config(&custom).is_ok());
+        // Salvar no registro isolado de teste
+        assert!(save_config_at(&test_root, &custom).is_ok());
 
-        // Carregar do registro
-        let loaded = load_config();
+        // Carregar do registro isolado de teste
+        let loaded = load_config_at(&test_root);
         assert_eq!(loaded.general.tab_bar_height, 36);
         assert_eq!(loaded.general.language, "es");
         assert!(loaded.general.adaptive_theme_by_app);
@@ -1550,7 +1602,7 @@ mod tests {
         assert_eq!(loaded.favorite_items.len(), 1);
         assert_eq!(loaded.favorite_items[0].name, "Planilha");
 
-        // Limpeza
-        assert!(clear_config().is_ok());
+        // Limpeza apenas da subchave de teste
+        assert!(clear_config_at(&test_root).is_ok());
     }
 }

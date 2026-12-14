@@ -147,7 +147,6 @@ pub fn criar_documento_com() -> bool {
     };
 
     unsafe {
-
         // Nomes das coleções de documentos nos principais apps Office:
         // Word -> "Documents"
         // Excel -> "Workbooks"
@@ -262,7 +261,7 @@ fn normalizar_nome_workbook(nome: &str) -> String {
     }
     for ext in [
         ".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".ods", ".docx", ".docm", ".doc", ".rtf",
-        ".pptx", ".pptm", ".ppt",
+        ".pptx", ".pptm", ".ppt", ".mpp", ".mpt",
     ] {
         if let Some(base) = s.strip_suffix(ext) {
             s = base.to_string();
@@ -303,8 +302,12 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
     }
 
     unsafe {
-
-        let colecoes = [w!("Workbooks"), w!("Documents"), w!("Presentations")];
+        let colecoes = [
+            w!("Workbooks"),
+            w!("Documents"),
+            w!("Presentations"),
+            w!("Projects"),
+        ];
         let dp_vazio = DISPPARAMS::default();
 
         for nome_col in colecoes {
@@ -553,6 +556,7 @@ pub fn renomear_e_salvar_documento_com(
             (w!("Workbooks"), ".xlsx", w!("SaveAs")),
             (w!("Documents"), ".docx", w!("SaveAs2")),
             (w!("Presentations"), ".pptx", w!("SaveAs")),
+            (w!("Projects"), ".mpp", w!("SaveAs")),
         ];
         let dp_vazio = DISPPARAMS::default();
 
@@ -726,7 +730,19 @@ pub fn renomear_e_salvar_documento_com(
                     .map(|e| format!(".{}", e))
                     .unwrap_or_else(|| ext_padrao.to_string());
 
-                let arquivo_final = if std::path::Path::new(nome_limpo).extension().is_some() {
+                const EXTENSOES_OFFICE: &[&str] = &[
+                    "xlsx", "xlsm", "xlsb", "xls", "csv", "ods", "docx", "docm", "doc", "rtf",
+                    "pptx", "pptm", "ppt", "mpp", "mpt",
+                ];
+                let ja_tem_ext_office = std::path::Path::new(nome_limpo)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        EXTENSOES_OFFICE
+                            .iter()
+                            .any(|ext| ext.eq_ignore_ascii_case(e))
+                    });
+                let arquivo_final = if ja_tem_ext_office {
                     nome_limpo.to_string()
                 } else {
                     format!("{}{}", nome_limpo, ext_atual)
@@ -752,10 +768,10 @@ pub fn renomear_e_salvar_documento_com(
                     {
                         let raw_arg = arg_path.as_mut() as *mut VARIANT as *mut RawVariant;
                         (*raw_arg).vt = VT_BSTR.0;
-                        (*raw_arg).data.bstr = bstr.as_ptr();
+                        // Transfere a propriedade do BSTR (ponteiro real SysAllocString ou null) para `arg_path`;
+                        // VariantGuard libera via VariantClear.
+                        (*raw_arg).data.bstr = std::mem::transmute::<BSTR, *const u16>(bstr);
                     }
-                    // Transfere a propriedade do BSTR para `arg_path`; VariantGuard libera via VariantClear
-                    std::mem::forget(bstr);
                     let dp_save = DISPPARAMS {
                         rgvarg: arg_path.as_mut() as *mut VARIANT,
                         cArgs: 1,
@@ -863,6 +879,17 @@ struct AddinInstance {
     instancia: Mutex<Option<crate::implementation::OfficeTab>>,
 }
 
+impl Drop for AddinInstance {
+    fn drop(&mut self) {
+        if let Ok(mut lock) = self.instancia.lock()
+            && let Some(app) = lock.take()
+        {
+            liberar_application_dispatch();
+            app.shutdown();
+        }
+    }
+}
+
 // Implementações C-ABI para a Vtable
 unsafe extern "system" fn addin_query_interface(
     this: *mut c_void,
@@ -937,10 +964,18 @@ unsafe extern "system" fn addin_get_ids_of_names(
     _this: *mut c_void,
     _riid: *const GUID,
     _rgsznames: *const PCWSTR,
-    _cnames: u32,
+    cnames: u32,
     _lcid: u32,
-    _rgdispid: *mut i32,
+    rgdispid: *mut i32,
 ) -> HRESULT {
+    const DISPID_UNKNOWN: i32 = -1;
+    if !rgdispid.is_null() && cnames > 0 {
+        unsafe {
+            for i in 0..cnames as usize {
+                *rgdispid.add(i) = DISPID_UNKNOWN;
+            }
+        }
+    }
     DISP_E_UNKNOWNNAME
 }
 
@@ -965,14 +1000,29 @@ unsafe extern "system" fn addin_on_connection(
     _add_in_inst: *mut c_void,
     _custom: *mut *mut c_void,
 ) -> HRESULT {
+    if this.is_null() {
+        return E_POINTER;
+    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::tab_manager::log_debug(&format!("addin_on_connection: mode={}", connect_mode));
         salvar_application_dispatch(application);
         let instance = unsafe { &*(this as *const AddinInstance) };
         let app = crate::implementation::OfficeTab::new();
-        let _ = app.initialize();
-        if let Ok(mut lock) = instance.instancia.lock() {
-            *lock = Some(app);
+        if let Err(e) = app.initialize() {
+            crate::tab_manager::log_debug(&format!(
+                "addin_on_connection: initialize falhou: {:?}",
+                e
+            ));
+            return e.code();
+        }
+        let anterior = if let Ok(mut lock) = instance.instancia.lock() {
+            lock.replace(app)
+        } else {
+            app.shutdown();
+            return HRESULT(0x80004005u32 as i32);
+        };
+        if let Some(old_app) = anterior {
+            old_app.shutdown();
         }
         S_OK
     }))
@@ -984,6 +1034,9 @@ unsafe extern "system" fn addin_on_disconnection(
     _remove_mode: i32,
     _custom: *mut *mut c_void,
 ) -> HRESULT {
+    if this.is_null() {
+        return E_POINTER;
+    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::tab_manager::log_debug(&format!(
             "addin_on_disconnection: remove_mode={}",

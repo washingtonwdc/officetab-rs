@@ -32,9 +32,9 @@ use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
     DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD, FW_SEMIBOLD, FillRect, GetDC, GetPixel, HDC,
-    HGDIOBJ, HRGN, InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RGN_OR, ReleaseDC,
-    RoundRect, SRCCOPY, ScreenToClient, SelectObject, SetBkMode, SetTextColor, SetWindowRgn,
-    TRANSPARENT, UpdateWindow,
+    HGDIOBJ, HRGN, InvalidateRect, OUT_DEFAULT_PRECIS, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_INVALIDATE, RGN_OR, RedrawWindow, ReleaseDC, RoundRect, SRCCOPY, ScreenToClient,
+    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -276,7 +276,6 @@ pub fn localizar_area_documento(hwnd_top: HWND) -> Option<HWND> {
             w!("_WwG"),          // Word document edit area
             // Excel adicional para versões modernas
             w!("EXCEL7"),        // Excel 7+ document area
-            w!("EXCEL2"),        // Excel 2 document area
             w!("Sheet"),         // Excel worksheet
             w!("XLSpreadsheet"), // Excel spreadsheet class
         ];
@@ -324,6 +323,13 @@ pub fn localizar_area_documento(hwnd_top: HWND) -> Option<HWND> {
 /// Calcula a altura da barra de status no rodapé da janela do Office (se presente),
 /// garantindo que a área do documento não se sobreponha à barra de status nos 7 aplicativos.
 pub fn calcular_altura_status_bar(hwnd_top: HWND, altura_cliente: i32) -> i32 {
+    if hwnd_top.is_invalid() {
+        return 24;
+    }
+    let dpi = crate::utils::get_dpi_for_window(hwnd_top);
+    let dpi_safe = if dpi == 0 { 96 } else { dpi };
+    let escala = |px: i32| -> i32 { ((px * dpi_safe as i32) + 48) / 96 };
+
     unsafe {
         let sb = FindWindowExW(
             hwnd_top,
@@ -336,7 +342,7 @@ pub fn calcular_altura_status_bar(hwnd_top: HWND, altura_cliente: i32) -> i32 {
             let mut rc = RECT::default();
             if GetWindowRect(sb, &mut rc).is_ok() {
                 let h = rc.bottom - rc.top;
-                if (16..=48).contains(&h) {
+                if (escala(16)..=escala(48)).contains(&h) {
                     return h;
                 }
             }
@@ -357,9 +363,9 @@ pub fn calcular_altura_status_bar(hwnd_top: HWND, altura_cliente: i32) -> i32 {
                     };
                     let _ = ScreenToClient(hwnd_top, &mut pt);
                     let h = rc.bottom - rc.top;
-                    if pt.y >= altura_cliente - 36
+                    if pt.y >= altura_cliente - escala(36)
                         && pt.y < altura_cliente
-                        && (18..=36).contains(&h)
+                        && (escala(18)..=escala(36)).contains(&h)
                     {
                         return h;
                     }
@@ -367,7 +373,7 @@ pub fn calcular_altura_status_bar(hwnd_top: HWND, altura_cliente: i32) -> i32 {
             }
         }
 
-        24 // Altura padrão do rodapé nos aplicativos Office modernos
+        escala(24) // Altura padrão do rodapé nos aplicativos Office modernos escalada por DPI
     }
 }
 
@@ -430,8 +436,7 @@ pub fn encontrar_fullpage_ou_screen(hwnd_root: HWND) -> Option<HWND> {
                     let cls = String::from_utf16_lossy(&buf[..cn as usize]);
                     if (cls.eq_ignore_ascii_case("FullpageUIHost")
                         || cls.eq_ignore_ascii_case("screen 1")
-                        || cls.eq_ignore_ascii_case("screen2")
-                        || cls.eq_ignore_ascii_case("paneClassDC"))
+                        || cls.eq_ignore_ascii_case("screen2"))
                         && IsWindowVisible(child).as_bool()
                     {
                         return Some(child);
@@ -666,14 +671,21 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
 
             // Busca RECURSIVA (EnumChildWindows) por EXCEL; / EXCEL< em toda a árvore
             // de descendentes — as versões modernas do Excel não as expõem como filhos
-            // diretos de XLMAIN.
+            // diretos de XLMAIN. Permite barra de fórmulas multi-linha até metade da janela.
+            let mut rc_cli_xl = RECT::default();
+            let altura_cli_xl = if GetClientRect(hwnd_top, &mut rc_cli_xl).is_ok() {
+                (rc_cli_xl.bottom - rc_cli_xl.top).max(0)
+            } else {
+                0
+            };
+            let max_formula_bottom = (altura_cli_xl / 2).max(escala(350));
             if let Some(bottom) = localizar_fim_formula_bar_excel(hwnd_top)
                 && bottom > escala(20)
-                && bottom < escala(350)
+                && bottom < max_formula_bottom
             {
                 return bottom
                     .max(ribbon_excel_bottom)
-                    .clamp(escala(20), escala(350));
+                    .clamp(escala(20), max_formula_bottom);
             }
 
             if ribbon_excel_bottom > escala(20) && ribbon_excel_bottom < escala(350) {
@@ -681,29 +693,11 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
             }
         }
 
-        // 1. Procurar DropShadow com pt.y >= escala(20) e dentro dos limites da Ribbon
+        // 1. Procurar MsoCommandBarDock no topo (preferido sobre DropShadow para eliminar
+        //    o vão branco de ~7px entre a Ribbon e a barra de abas no Word/PowerPoint).
+        //    Coleta o maior bottom entre docks de topo válidos.
+        let mut dock_bottom = 0;
         let mut child = HWND::default();
-        loop {
-            child = match FindWindowExW(hwnd_top, child, w!("DropShadow"), PCWSTR::null()) {
-                Ok(h) if !h.is_invalid() => h,
-                _ => break,
-            };
-            if IsWindowVisible(child).as_bool() {
-                let mut rc = RECT::default();
-                if GetWindowRect(child, &mut rc).is_ok() {
-                    let mut pt = POINT { x: rc.left, y: rc.top };
-                    if ScreenToClient(hwnd_top, &mut pt).as_bool() {
-                        let h = rc.bottom - rc.top;
-                        if pt.y >= escala(20) && pt.y < escala(250) && pt.x.abs() <= escala(4) {
-                            return (pt.y + h).clamp(escala(25), escala(280)); // Borda inferior do DropShadow
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Procurar MsoCommandBarDock no topo com limites da Ribbon
-        child = HWND::default();
         loop {
             child = match FindWindowExW(hwnd_top, child, w!("MsoCommandBarDock"), PCWSTR::null()) {
                 Ok(h) if !h.is_invalid() => h,
@@ -714,20 +708,29 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
                 if GetWindowRect(child, &mut rc).is_ok() {
                     let mut pt = POINT { x: rc.left, y: rc.top };
                     if ScreenToClient(hwnd_top, &mut pt).as_bool() {
+                        let w = rc.right - rc.left;
                         let h = rc.bottom - rc.top;
                         if pt.x.abs() <= escala(4)
                             && pt.y <= escala(25)
+                            && w > escala(200)
                             && h >= escala(20)
-                            && h < escala(250)
+                            && h < escala(280)
                         {
-                            return (pt.y + h).clamp(escala(25), escala(280));
+                            let bottom = pt.y + h;
+                            if bottom > dock_bottom {
+                                dock_bottom = bottom;
+                            }
                         }
                     }
                 }
             }
         }
+        if dock_bottom > escala(20) {
+            return dock_bottom.clamp(escala(25), escala(280));
+        }
 
-        // 3. Procurar NetUIHWND no topo com limites da Ribbon
+        // 2. Procurar NetUIHWND no topo com limites da Ribbon (maior bottom)
+        let mut netui_bottom = 0;
         child = HWND::default();
         loop {
             child = match FindWindowExW(hwnd_top, child, w!("NetUIHWND"), PCWSTR::null()) {
@@ -745,8 +748,35 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
                             && pt.y <= escala(25)
                             && w > escala(200)
                             && h >= escala(20)
-                            && h < escala(250)
+                            && h < escala(280)
                         {
+                            let bottom = pt.y + h;
+                            if bottom > netui_bottom {
+                                netui_bottom = bottom;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if netui_bottom > escala(20) {
+            return netui_bottom.clamp(escala(25), escala(280));
+        }
+
+        // 3. Fallback: procurar DropShadow com pt.y >= escala(20) e dentro dos limites da Ribbon
+        child = HWND::default();
+        loop {
+            child = match FindWindowExW(hwnd_top, child, w!("DropShadow"), PCWSTR::null()) {
+                Ok(h) if !h.is_invalid() => h,
+                _ => break,
+            };
+            if IsWindowVisible(child).as_bool() {
+                let mut rc = RECT::default();
+                if GetWindowRect(child, &mut rc).is_ok() {
+                    let mut pt = POINT { x: rc.left, y: rc.top };
+                    if ScreenToClient(hwnd_top, &mut pt).as_bool() {
+                        let h = rc.bottom - rc.top;
+                        if pt.y >= escala(20) && pt.y < escala(250) && pt.x.abs() <= escala(4) {
                             return (pt.y + h).clamp(escala(25), escala(280));
                         }
                     }
@@ -774,7 +804,7 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
         }
 
         // Fallback padrão ajustado para DPI (148px base em 96 DPI do Office moderno com Ribbon expandido)
-        escala(148).clamp(20, 350)
+        escala(148).clamp(escala(20), escala(350))
     }
 }
 
@@ -1155,7 +1185,9 @@ impl TabManager {
             let dpi = crate::utils::get_dpi_for_window(hwnd);
             let dpi_safe = if dpi == 0 { 96 } else { dpi };
             let escala = |px: i32| -> i32 { ((px * dpi_safe as i32) + 48) / 96 };
-            let y_ribbon = y_ribbon_raw.clamp(escala(20), altura_cliente - 40).max(escala(20));
+            let min_y = escala(20);
+            let max_y = (altura_cliente - escala(40)).max(min_y);
+            let y_ribbon = y_ribbon_raw.clamp(min_y, max_y);
             log_debug(&format!("sincronizar_janela: y_ribbon_clamped={} (raw={}, altura_cliente={}) para HWND 0x{:X}", y_ribbon, y_ribbon_raw, altura_cliente, hwnd.0 as usize));
             estado.y_base = y_ribbon;
 
@@ -1210,7 +1242,12 @@ impl TabManager {
                         right: old_w.max(largura_cliente),
                         bottom: old_y + old_h + 4,
                     };
-                    let _ = InvalidateRect(hwnd, Some(&rc_antigo), true);
+                    let _ = RedrawWindow(
+                        hwnd,
+                        Some(&rc_antigo),
+                        HRGN::default(),
+                        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+                    );
                 }
             }
 
@@ -2650,55 +2687,101 @@ impl TabManager {
             .filter_map(|e| e.tab_control.as_ref().map(|t| t.hwnd))
             .collect()
     }
+}
 
-    /// Trata a destruição de uma janela no Modo de Janela Única.
-    pub fn processar_destroy(&mut self, hwnd: HWND) {
-        unsafe {
-            let _ = KillTimer(hwnd, OFFICETAB_TIMER_ID);
-        }
-        // Modo instância independente: remover apenas o estado da janela destruída
-        // Cada janela XLMAIN/OpusApp é independente
-        if let Some(estado) = self.estados.remove(&(hwnd.0 as isize))
-            && let Some(mut tab) = estado.tab_control
-        {
-            tab.destroy();
-        }
+/// Ações Win32 deferidas de destruição para execução FORA de `GLOBAL_TAB_MANAGER`.
+struct DestroyActions {
+    tab_to_destroy: Option<TabControl>,
+    prox_to_show: Option<HWND>,
+    rest_to_reload: Vec<HWND>,
+}
+
+impl TabManager {
+    /// Remove o estado interno da janela destruída SEM executar chamadas Win32 síncronas
+    /// de janelamento (`DestroyWindow`, `ShowWindow`, `SetForegroundWindow`) sob o lock global.
+    /// Retorna `None` se o HWND já foi removido (evita duplicidade entre `WM_DESTROY` e `WM_NCDESTROY`).
+    fn preparar_destroy(&mut self, hwnd: HWND) -> Option<DestroyActions> {
+        let estado = self.estados.remove(&(hwnd.0 as isize))?;
         self.tab_colors.remove(&(hwnd.0 as isize));
         self.ordem_global.retain(|&h| h != hwnd);
 
-        // Se todas as janelas restantes estiverem ocultas (Modo Janela Única), exibe a próxima
+        // Se todas as janelas restantes estiverem ocultas (Modo Janela Única), seleciona a próxima
         let alguma_visivel = self.estados.keys().any(|&raw| unsafe {
             let h = HWND(raw as *mut _);
             IsWindow(h).as_bool() && IsWindowVisible(h).as_bool()
         });
-        if !alguma_visivel
-            && let Some(&raw_prox) = self
-                .estados
-                .keys()
-                .find(|&&raw| unsafe { IsWindow(HWND(raw as *mut _)).as_bool() })
-        {
-            let h_prox = HWND(raw_prox as *mut _);
-            unsafe {
-                let _ = ShowWindow(h_prox, SW_SHOW);
-                let _ = BringWindowToTop(h_prox);
-                let _ = SetForegroundWindow(h_prox);
-            }
-        }
-        for &raw_rest in self.estados.keys() {
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(raw_rest as *mut _),
-                    WM_OFFICETAB_RECARREGAR,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        }
+        let prox_to_show = if !alguma_visivel {
+            self.ordem_global
+                .iter()
+                .copied()
+                .find(|&h| {
+                    self.estados.contains_key(&(h.0 as isize))
+                        && unsafe { IsWindow(h).as_bool() }
+                })
+                .or_else(|| {
+                    self.estados
+                        .keys()
+                        .copied()
+                        .map(|raw| HWND(raw as *mut _))
+                        .find(|&h| unsafe { IsWindow(h).as_bool() })
+                })
+        } else {
+            None
+        };
+
+        let rest_to_reload: Vec<HWND> = self
+            .estados
+            .keys()
+            .copied()
+            .map(|raw| HWND(raw as *mut _))
+            .collect();
 
         log_debug(&format!(
             "processar_destroy: HWND 0x{:X} removido do gerenciamento",
             hwnd.0 as usize
         ));
+
+        Some(DestroyActions {
+            tab_to_destroy: estado.tab_control,
+            prox_to_show,
+            rest_to_reload,
+        })
+    }
+}
+
+fn executar_destroy_actions_fora_lock(hwnd: HWND, actions: DestroyActions) {
+    unsafe {
+        let _ = KillTimer(hwnd, OFFICETAB_TIMER_ID);
+    }
+    if let Some(mut tab) = actions.tab_to_destroy {
+        tab.destroy();
+    }
+    if let Some(h_prox) = actions.prox_to_show {
+        unsafe {
+            if IsWindow(h_prox).as_bool() {
+                let _ = ShowWindow(h_prox, SW_SHOW);
+                let _ = BringWindowToTop(h_prox);
+                let _ = SetForegroundWindow(h_prox);
+            }
+        }
+    }
+    for h_rest in actions.rest_to_reload {
+        unsafe {
+            let _ = PostMessageW(h_rest, WM_OFFICETAB_RECARREGAR, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+impl TabManager {
+    /// Trata a destruição de uma janela no Modo de Janela Única.
+    pub fn processar_destroy(&mut self, hwnd: HWND) {
+        if let Some(actions) = self.preparar_destroy(hwnd) {
+            executar_destroy_actions_fora_lock(hwnd, actions);
+        } else {
+            unsafe {
+                let _ = KillTimer(hwnd, OFFICETAB_TIMER_ID);
+            }
+        }
     }
 
     /// Limpa todos os hooks e referências ativas.
@@ -2721,11 +2804,13 @@ impl TabManager {
         self.estados.contains_key(&(hwnd.0 as isize))
     }
 
-    /// Trata o clique do botão esquerdo do mouse sobre o controle de abas.
-    /// Retorna true se o clique ocorreu sobre o botão de fechar ('×') de uma aba,
-    /// interceptando a mensagem e fechando o documento diretamente.
-    pub fn tratar_lbutton_up(&mut self, hwnd_tab: HWND, x: i32, y: i32) -> bool {
-        for estado in self.estados.values_mut() {
+    /// Verifica se o ponto `(x, y)` (em coordenadas de cliente do TabControl) está sobre o
+    /// botão de fechar ('×') de uma aba válida. Retorna `None` quando `show_close_button` está desativado.
+    pub fn hit_test_botao_fechar(&self, hwnd_tab: HWND, x: i32, y: i32) -> Option<(HWND, HWND, i32)> {
+        if !self.config.theme.show_close_button {
+            return None;
+        }
+        for estado in self.estados.values() {
             if let Some(ref tab) = estado.tab_control
                 && tab.hwnd == hwnd_tab
             {
@@ -2770,25 +2855,33 @@ impl TabManager {
                         && y >= close_y - hover_margin
                         && y <= close_y + close_size + hover_margin
                     {
-                        let doc_fechar = estado.doc_hwnds[tab_idx as usize];
-                        let hwnd_pai = estado.hwnd;
-                        log_debug(&format!(
-                            "tratar_lbutton_up: agendando fechamento da aba {} HWND=0x{:X}",
-                            tab_idx, doc_fechar.0 as usize
-                        ));
-                        unsafe {
-                            let _ = PostMessageW(
-                                hwnd_pai,
-                                WM_OFFICETAB_FECHAR_DOC,
-                                WPARAM(doc_fechar.0 as usize),
-                                LPARAM(0),
-                            );
-                        }
-                        return true;
+                        return Some((estado.hwnd, estado.doc_hwnds[tab_idx as usize], tab_idx));
                     }
                 }
                 break;
             }
+        }
+        None
+    }
+
+    /// Trata o clique do botão esquerdo do mouse sobre o controle de abas.
+    /// Retorna true se o clique ocorreu sobre o botão de fechar ('×') de uma aba,
+    /// interceptando a mensagem e fechando o documento diretamente.
+    pub fn tratar_lbutton_up(&mut self, hwnd_tab: HWND, x: i32, y: i32) -> bool {
+        if let Some((hwnd_pai, doc_fechar, tab_idx)) = self.hit_test_botao_fechar(hwnd_tab, x, y) {
+            log_debug(&format!(
+                "tratar_lbutton_up: agendando fechamento da aba {} HWND=0x{:X}",
+                tab_idx, doc_fechar.0 as usize
+            ));
+            unsafe {
+                let _ = PostMessageW(
+                    hwnd_pai,
+                    WM_OFFICETAB_FECHAR_DOC,
+                    WPARAM(doc_fechar.0 as usize),
+                    LPARAM(0),
+                );
+            }
+            return true;
         }
         false
     }
@@ -3450,7 +3543,7 @@ fn aplicar_regiao_transparente_abas(
 
         if count <= 0 {
             let empty = CreateRectRgn(0, 0, 0, 0);
-            if !empty.is_invalid() && SetWindowRgn(hwnd_tab, empty, true) == 0 {
+            if !empty.is_invalid() && SetWindowRgn(hwnd_tab, empty, false) == 0 {
                 let _ = DeleteObject(empty);
             }
             return;
@@ -3505,33 +3598,39 @@ fn aplicar_regiao_transparente_abas(
             }
         }
 
-        // Após SetWindowRgn com sucesso, o sistema operacional assume a posse de rgn_total
-        if SetWindowRgn(hwnd_tab, rgn_total, true) == 0 {
+        // Após SetWindowRgn com sucesso, o sistema operacional assume a posse de rgn_total.
+        // Usamos bRedraw = false para não disparar WM_ERASEBKGND/WM_PAINT síncronos enquanto
+        // GLOBAL_TAB_MANAGER ainda estiver travado; a invalidação assíncrona abaixo redesenha
+        // o pai e a barra imediatamente após a liberação do lock.
+        if SetWindowRgn(hwnd_tab, rgn_total, false) == 0 {
             let _ = DeleteObject(rgn_total);
-        } else if let Ok(hwnd_pai) = GetParent(hwnd_tab)
-            && !hwnd_pai.is_invalid()
-        {
-            // Invalida a faixa atrás do TabControl no pai para limpar resíduos ao alternar abas
-            let mut rc_win = RECT::default();
-            if GetWindowRect(hwnd_tab, &mut rc_win).is_ok() {
-                let mut pt1 = POINT {
-                    x: rc_win.left,
-                    y: rc_win.top,
-                };
-                let mut pt2 = POINT {
-                    x: rc_win.right,
-                    y: rc_win.bottom,
-                };
-                if ScreenToClient(hwnd_pai, &mut pt1).as_bool()
-                    && ScreenToClient(hwnd_pai, &mut pt2).as_bool()
-                {
-                    let rc_pai = RECT {
-                        left: pt1.x,
-                        top: pt1.y,
-                        right: pt2.x,
-                        bottom: pt2.y,
+        } else {
+            let _ = InvalidateRect(hwnd_tab, None, false);
+            if let Ok(hwnd_pai) = GetParent(hwnd_tab)
+                && !hwnd_pai.is_invalid()
+            {
+                // Invalida a faixa atrás do TabControl no pai para limpar resíduos ao alternar abas
+                let mut rc_win = RECT::default();
+                if GetWindowRect(hwnd_tab, &mut rc_win).is_ok() {
+                    let mut pt1 = POINT {
+                        x: rc_win.left,
+                        y: rc_win.top,
                     };
-                    let _ = InvalidateRect(hwnd_pai, Some(&rc_pai), true);
+                    let mut pt2 = POINT {
+                        x: rc_win.right,
+                        y: rc_win.bottom,
+                    };
+                    if ScreenToClient(hwnd_pai, &mut pt1).as_bool()
+                        && ScreenToClient(hwnd_pai, &mut pt2).as_bool()
+                    {
+                        let rc_pai = RECT {
+                            left: pt1.x,
+                            top: pt1.y,
+                            right: pt2.x,
+                            bottom: pt2.y,
+                        };
+                        let _ = InvalidateRect(hwnd_pai, Some(&rc_pai), true);
+                    }
                 }
             }
         }
@@ -3818,11 +3917,93 @@ pub fn obter_ou_criar_gerenciador() {
 
 static ULTIMA_COR_OFFICE: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// Amostra a cor real da interface do Office na borda esquerda limpa logo acima da barra de abas
-/// (atravessando `WS_CLIPCHILDREN` via `GetDC(NULL)`). Atualiza o cache somente quando a janela
-/// está visível e em primeiro plano para evitar capturar quadros transitórios em branco.
+/// Lê um valor REG_DWORD de HKCU de forma segura.
+fn ler_dword_hkcu(subkey: PCWSTR, valor: PCWSTR) -> Option<u32> {
+    use windows::Win32::Foundation::WIN32_ERROR;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_DWORD, RegGetValueW};
+
+    unsafe {
+        let mut data = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey,
+            valor,
+            RRF_RT_DWORD,
+            None,
+            Some((&mut data as *mut u32).cast()),
+            Some(&mut size),
+        );
+        if status == WIN32_ERROR(0) && size == std::mem::size_of::<u32>() as u32 {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
+/// Consulta o tema oficial do Microsoft Office no Registro (`UI Theme`):
+/// - `4` = Preto (Escuro), `3` = Cinza Escuro (Escuro)
+/// - `0` = Colorido (Claro), `5` = Branco (Claro)
+/// - `6` / `7` / ausente = segue `AppsUseLightTheme` do Windows.
+/// Retorna `(office_escuro, fallback_colorref)`.
+fn office_cor_tema_padrao() -> (bool, u32) {
+    let ui_theme = ler_dword_hkcu(
+        w!("Software\\Microsoft\\Office\\16.0\\Common"),
+        w!("UI Theme"),
+    );
+    match ui_theme {
+        Some(4) => (true, 0x001F1F1F),
+        Some(3) => (true, 0x00363636),
+        Some(0) | Some(5) => (false, 0x00F3F3F3),
+        _ => {
+            let apps_light = ler_dword_hkcu(
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+            );
+            if apps_light == Some(0) {
+                (true, 0x001F1F1F)
+            } else {
+                (false, 0x00F3F3F3)
+            }
+        }
+    }
+}
+
+/// Valida se um pixel COLORREF (0x00BBGGRR) amostrado representa um fundo neutro compatível
+/// com o tema ativo do Office — rejeitando bordas/sombras da Ribbon (`0x828282`), banners
+/// amarelos de notificação (`0xD6FAFF`) ou ícones coloridos.
+fn pixel_compativel_com_tema_office(cr: u32, office_escuro: bool) -> bool {
+    if cr == u32::MAX {
+        return false;
+    }
+    let r = cr & 0xFF;
+    let g = (cr >> 8) & 0xFF;
+    let b = (cr >> 16) & 0xFF;
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    // Fundo da Ribbon/barra do Office é sempre neutro (cinza/branco/preto); rejeita banners coloridos
+    if max_c - min_c > 20 {
+        return false;
+    }
+    let lum = (r * 299 + g * 587 + b * 114) / 1000;
+    if office_escuro {
+        lum <= 95
+    } else {
+        lum >= 215
+    }
+}
+
+/// Amostra a cor real da interface do Office logo acima da barra de abas, validada contra
+/// o tema oficial do Office no Registro para nunca confundir borda/sombra da Ribbon (`0x828282`)
+/// ou banner amarelo com Modo Escuro.
 unsafe fn amostrar_cor_office(hwnd_pai: HWND, y_base: i32, largura: i32) -> COLORREF {
+    let (office_escuro, fallback_cr) = office_cor_tema_padrao();
     let mut cor_cached = ULTIMA_COR_OFFICE.load(Ordering::Relaxed);
+    if !pixel_compativel_com_tema_office(cor_cached, office_escuro) {
+        cor_cached = fallback_cr;
+    }
+
     let pode_amostrar = unsafe {
         IsWindowVisible(hwnd_pai).as_bool()
             && !IsIconic(hwnd_pai).as_bool()
@@ -3831,8 +4012,12 @@ unsafe fn amostrar_cor_office(hwnd_pai: HWND, y_base: i32, largura: i32) -> COLO
     if pode_amostrar {
         let mut pts = [
             POINT {
+                x: if largura > 120 { largura - 32 } else { 16 },
+                y: (y_base - 12).max(8),
+            },
+            POINT {
                 x: if largura > 120 { largura - 24 } else { 16 },
-                y: (y_base - 18).max(8),
+                y: (y_base - 24).max(8),
             },
             POINT {
                 x: 16,
@@ -3842,26 +4027,28 @@ unsafe fn amostrar_cor_office(hwnd_pai: HWND, y_base: i32, largura: i32) -> COLO
         unsafe {
             let hdc_screen = GetDC(HWND::default());
             if !hdc_screen.is_invalid() {
+                let mut encontrou_valido = false;
                 for pt in &mut pts {
                     if ClientToScreen(hwnd_pai, pt).as_bool() {
                         let px = GetPixel(hdc_screen, pt.x, pt.y);
-                        if px.0 != u32::MAX {
+                        if pixel_compativel_com_tema_office(px.0, office_escuro) {
                             cor_cached = px.0;
                             ULTIMA_COR_OFFICE.store(px.0, Ordering::Relaxed);
+                            encontrou_valido = true;
                             break;
                         }
                     }
+                }
+                if !encontrou_valido {
+                    cor_cached = fallback_cr;
+                    ULTIMA_COR_OFFICE.store(fallback_cr, Ordering::Relaxed);
                 }
                 let _ = ReleaseDC(HWND::default(), hdc_screen);
             }
         }
     }
 
-    if cor_cached != u32::MAX {
-        COLORREF(cor_cached)
-    } else {
-        COLORREF(0x00F3F3F3)
-    }
+    COLORREF(cor_cached)
 }
 
 /// Pinta a faixa atrás do TabControl diretamente no DC informado (ou obtido via GetDC)
@@ -3892,7 +4079,7 @@ fn pintar_faixa_fundo_pai(hwnd_pai: HWND, hdc_opt: Option<HDC>) {
             let cor_fundo = amostrar_cor_office(hwnd_pai, y_base, largura);
             let rc_faixa = RECT {
                 left: 0,
-                top: (y_base - 4).max(0),
+                top: y_base.max(0),
                 right: largura,
                 bottom: y_base + altura_barra,
             };
@@ -4007,17 +4194,32 @@ pub fn despachar_tab_paint(hwnd_tab: HWND, hdc: HDC, rc_paint: RECT) -> bool {
 }
 
 /// Chamado via WM_DESTROY/WM_NCDESTROY. Blindado com catch_unwind.
+/// Usa `try_lock` e executa `DestroyWindow`/`ShowWindow`/`SetForegroundWindow` FORA do lock
+/// para eliminar qualquer risco de deadlock reentrante na thread de UI.
 pub fn despachar_destroy(hwnd: HWND) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.lock()
-            && let Some(ref mut manager) = *guard
-        {
-            manager.processar_destroy(hwnd);
+        let actions_opt = {
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                && let Some(ref mut manager) = *guard
+            {
+                manager.preparar_destroy(hwnd)
+            } else {
+                None
+            }
+        };
+        if let Some(actions) = actions_opt {
+            executar_destroy_actions_fora_lock(hwnd, actions);
+        } else {
+            unsafe {
+                let _ = KillTimer(hwnd, OFFICETAB_TIMER_ID);
+            }
         }
     }));
 }
 
 /// Chamado via WM_OFFICETAB_INICIALIZAR. Blindado com catch_unwind.
+/// Executa chamadas Win32 síncronas de posicionamento/foco FORA de `GLOBAL_TAB_MANAGER`
+/// para evitar deadlock reentrante e perda de eventos `WM_SIZE`/`WM_PAINT`.
 pub fn despachar_inicializar(hwnd: HWND) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         log_debug(&format!(
@@ -4025,84 +4227,100 @@ pub fn despachar_inicializar(hwnd: HWND) {
             hwnd.0 as usize
         ));
 
-        if let Ok(mut guard) = GLOBAL_TAB_MANAGER.lock() {
-            if guard.is_none() {
-                *guard = Some(TabManager::new());
-            }
-            if let Some(ref mut manager) = *guard
-                && !manager.esta_monitorado(hwnd)
-            {
-                // MODO DE JANELA ÚNICA: Sincroniza a janela ativa com a última conhecida,
-                // mas NUNCA oculta a janela principal do aplicativo (que contém o Ribbon/Menus).
-                for &raw_existente in manager.estados.keys() {
-                    if raw_existente != (hwnd.0 as isize) {
-                        let hwnd_existente = HWND(raw_existente as *mut _);
-                        unsafe {
-                            if IsWindow(hwnd_existente).as_bool() {
-                                // Se a janela existente for a "mestra" (tem ribbon/menus), usamos suas dimensões
-                                // para a nova janela, mas não a ocultamos.
-                                if IsZoomed(hwnd_existente).as_bool() {
-                                    let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-                                } else {
-                                    let mut rc = RECT::default();
-                                    if GetWindowRect(hwnd_existente, &mut rc).is_ok() {
-                                        let _ = SetWindowPos(
-                                            hwnd,
-                                            HWND::default(),
-                                            rc.left,
-                                            rc.top,
-                                            rc.right - rc.left,
-                                            rc.bottom - rc.top,
-                                            SWP_NOZORDER,
-                                        );
-                                    }
-                                }
-                                // CORREÇÃO: Não ocultar janelas que podem ser a principal do Office.
-                                // Apenas janelas de documento "filhas" devem ser ocultadas se houver conflito.
-                                // Por segurança, mantemos a janela anterior visível se ela for a única outra.
-                            }
-                        }
-                    }
+        let existentes_opt = {
+            if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock() {
+                if guard.is_none() {
+                    *guard = Some(TabManager::new());
                 }
-
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = BringWindowToTop(hwnd);
-                    let _ = SetForegroundWindow(hwnd);
+                if let Some(ref manager) = *guard
+                    && !manager.esta_monitorado(hwnd)
+                {
+                    let existentes: Vec<HWND> = manager
+                        .estados
+                        .keys()
+                        .copied()
+                        .filter(|&raw| raw != (hwnd.0 as isize))
+                        .map(|raw| HWND(raw as *mut _))
+                        .collect();
+                    Some(existentes)
+                } else {
+                    None
                 }
-
-                let res = manager.monitor_window(hwnd);
-                log_debug(&format!(
-                    "despachar_inicializar: monitor_window res={}",
-                    res.is_ok()
-                ));
-
-                for &raw_existente in manager.estados.keys() {
-                    let hwnd_existente = HWND(raw_existente as *mut _);
-                    if hwnd_existente != hwnd {
-                        unsafe {
-                            let _ = PostMessageW(
-                                hwnd_existente,
-                                WM_OFFICETAB_RECARREGAR,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        let tab_opt = {
-            if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
-                && let Some(ref manager) = *guard
-            {
-                manager.obter_tab_hwnd(hwnd)
             } else {
                 None
             }
         };
-        if let Some(tab_h) = tab_opt {
-            forcar_pintura_abas_fora_lock(&[tab_h]);
+
+        if let Some(existentes) = existentes_opt {
+            // Sincroniza geometria a partir da primeira janela existente válida e não minimizada
+            // FORA do lock global para evitar reentrância sob `GLOBAL_TAB_MANAGER`.
+            for hwnd_existente in &existentes {
+                unsafe {
+                    if IsWindow(*hwnd_existente).as_bool() && !IsIconic(*hwnd_existente).as_bool() {
+                        if IsZoomed(*hwnd_existente).as_bool() {
+                            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                        } else {
+                            let mut rc = RECT::default();
+                            if GetWindowRect(*hwnd_existente, &mut rc).is_ok() {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    rc.left,
+                                    rc.top,
+                                    rc.right - rc.left,
+                                    rc.bottom - rc.top,
+                                    SWP_NOZORDER,
+                                );
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+            }
+
+            let (tab_opt, outros_recarregar) = {
+                if let Ok(mut guard) = GLOBAL_TAB_MANAGER.try_lock()
+                    && let Some(ref mut manager) = *guard
+                {
+                    let res = manager.monitor_window(hwnd);
+                    log_debug(&format!(
+                        "despachar_inicializar: monitor_window res={}",
+                        res.is_ok()
+                    ));
+                    let tab = manager.obter_tab_hwnd(hwnd);
+                    let outros: Vec<HWND> = manager
+                        .estados
+                        .keys()
+                        .copied()
+                        .filter(|&raw| raw != (hwnd.0 as isize))
+                        .map(|raw| HWND(raw as *mut _))
+                        .collect();
+                    (tab, outros)
+                } else {
+                    (None, Vec::new())
+                }
+            };
+
+            for hwnd_existente in outros_recarregar {
+                unsafe {
+                    let _ = PostMessageW(
+                        hwnd_existente,
+                        WM_OFFICETAB_RECARREGAR,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+
+            if let Some(tab_h) = tab_opt {
+                forcar_pintura_abas_fora_lock(&[tab_h]);
+            }
         }
     }));
 }
@@ -4531,6 +4749,20 @@ pub fn despachar_renomear_doc(hwnd_pai: HWND, doc_alvo: HWND) {
             }
         }
     }));
+}
+
+/// Verifica se o clique esquerdo inicial (`WM_LBUTTONDOWN`) caiu sobre o botão de fechar ('×')
+/// de alguma aba, permitindo suprimir `TCN_SELCHANGE` antes de fechar uma aba inativa.
+pub fn despachar_tab_esta_no_fechar(hwnd_tab: HWND, x: i32, y: i32) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Ok(guard) = GLOBAL_TAB_MANAGER.try_lock()
+            && let Some(ref manager) = *guard
+        {
+            return manager.hit_test_botao_fechar(hwnd_tab, x, y).is_some();
+        }
+        false
+    }))
+    .unwrap_or(false)
 }
 
 /// Chamado quando o botão esquerdo do mouse é solto sobre o controle de abas (SysTabControl32). Blindado com catch_unwind.
@@ -5113,6 +5345,22 @@ mod testes {
     #[test]
     fn test_calcular_altura_status_bar_default() {
         assert_eq!(calcular_altura_status_bar(HWND::default(), 600), 24);
+    }
+
+    #[test]
+    fn test_pixel_compativel_com_tema_office() {
+        // Modo Claro: aceita fundos neutros claros, rejeita sombra 0x828282 e banner amarelo 0xD6FAFF
+        assert!(pixel_compativel_com_tema_office(0x00F3F3F3, false));
+        assert!(pixel_compativel_com_tema_office(0x00FFFFFF, false));
+        assert!(!pixel_compativel_com_tema_office(0x00828282, false));
+        assert!(!pixel_compativel_com_tema_office(0x00D6FAFF, false));
+        assert!(!pixel_compativel_com_tema_office(u32::MAX, false));
+
+        // Modo Escuro: aceita cinza escuro / preto, rejeita branco e banner amarelo
+        assert!(pixel_compativel_com_tema_office(0x001F1F1F, true));
+        assert!(pixel_compativel_com_tema_office(0x00363636, true));
+        assert!(!pixel_compativel_com_tema_office(0x00FFFFFF, true));
+        assert!(!pixel_compativel_com_tema_office(0x00D6FAFF, true));
     }
 
     #[test]

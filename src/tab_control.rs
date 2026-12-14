@@ -479,6 +479,7 @@ fn procedimento_tab_control_subclass_interno(
         idx: i32,
         start_x: i32,
         moved: bool,
+        clicking_close: bool,
     }
     thread_local! {
         static DRAG_STATE: std::cell::RefCell<DragTabState> =
@@ -538,6 +539,17 @@ fn procedimento_tab_control_subclass_interno(
         0x0201 /* WM_LBUTTONDOWN */ => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if crate::tab_manager::despachar_tab_esta_no_fechar(hwnd, x, y) {
+                DRAG_STATE.with(|st| {
+                    let mut d = st.borrow_mut();
+                    d.hwnd = hwnd.0 as isize;
+                    d.idx = -1;
+                    d.start_x = x;
+                    d.moved = false;
+                    d.clicking_close = true;
+                });
+                return LRESULT(0);
+            }
             let mut hit_info = TCHITTESTINFO {
                 pt: POINT { x, y },
                 flags: 0,
@@ -557,23 +569,27 @@ fn procedimento_tab_control_subclass_interno(
                 d.idx = idx;
                 d.start_x = x;
                 d.moved = false;
+                d.clicking_close = false;
             });
         }
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let was_dragged = DRAG_STATE.with(|st| {
+            let (was_dragged, was_clicking_close) = DRAG_STATE.with(|st| {
                 let mut d = st.borrow_mut();
-                let dragged = d.hwnd == hwnd.0 as isize && d.moved;
+                let same = d.hwnd == hwnd.0 as isize;
+                let dragged = same && d.moved;
+                let clicking_close = same && d.clicking_close;
                 d.hwnd = 0;
                 d.idx = -1;
                 d.moved = false;
-                dragged
+                d.clicking_close = false;
+                (dragged, clicking_close)
             });
             if was_dragged {
                 return LRESULT(0);
             }
-            if crate::tab_manager::despachar_tab_lbutton_up(hwnd, x, y) {
+            if crate::tab_manager::despachar_tab_lbutton_up(hwnd, x, y) || was_clicking_close {
                 return LRESULT(0);
             }
         }

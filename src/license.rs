@@ -610,9 +610,9 @@ fn get_reg_dword(hkey: HKEY, name: &str) -> Result<u32> {
     }
 }
 
-/// Salva o estado de licença no Registro do Windows.
-pub fn save_license_to_registry(info: &LicenseInfo) -> Result<()> {
-    let k = create_reg_key(REG_LICENSE_PATH)?;
+/// Salva o estado de licença no Registro do Windows em uma subchave específica.
+fn save_license_to_registry_at(subkey: &str, info: &LicenseInfo) -> Result<()> {
+    let k = create_reg_key(subkey)?;
     set_reg_dword(
         k.0,
         "InstallTimeLow",
@@ -658,9 +658,14 @@ pub fn save_license_to_registry(info: &LicenseInfo) -> Result<()> {
     Ok(())
 }
 
-/// Carrega o estado de licença do Registro do Windows (ou inicializa FreeEdition se inexistente).
-pub fn load_license_from_registry() -> LicenseInfo {
-    if let Ok(k) = open_reg_key_read(REG_LICENSE_PATH) {
+/// Salva o estado de licença no Registro do Windows.
+pub fn save_license_to_registry(info: &LicenseInfo) -> Result<()> {
+    save_license_to_registry_at(REG_LICENSE_PATH, info)
+}
+
+/// Carrega o estado de licença de uma subchave específica (ou inicializa FreeEdition se inexistente).
+fn load_license_from_registry_at(subkey: &str) -> LicenseInfo {
+    if let Ok(k) = open_reg_key_read(subkey) {
         let mut info = LicenseInfo::default();
         let mut has_data = false;
 
@@ -705,8 +710,13 @@ pub fn load_license_from_registry() -> LicenseInfo {
 
     // Padrão do aplicativo: 100% de código aberto e gratuito (FreeEdition) sem qualquer restrição de trial
     let free_info = LicenseInfo::default();
-    let _ = save_license_to_registry(&free_info);
+    let _ = save_license_to_registry_at(subkey, &free_info);
     free_info
+}
+
+/// Carrega o estado de licença do Registro do Windows (ou inicializa FreeEdition se inexistente).
+pub fn load_license_from_registry() -> LicenseInfo {
+    load_license_from_registry_at(REG_LICENSE_PATH)
 }
 
 // ---------------------------------------------------------------------------
@@ -865,13 +875,24 @@ mod tests {
 
     #[test]
     fn test_registry_save_and_load() {
+        use windows::Win32::System::Registry::RegDeleteTreeW;
+
+        let test_subkey = format!(r"Software\OfficeTabRs\Test_License_{}", std::process::id());
         let mut info = LicenseInfo::new_trial();
         info.quantity = 42;
         info.licensee_name = Some("Admin Registry Test".to_string());
 
-        assert!(save_license_to_registry(&info).is_ok());
-        let loaded = load_license_from_registry();
+        assert!(save_license_to_registry_at(&test_subkey, &info).is_ok());
+        let loaded = load_license_from_registry_at(&test_subkey);
         assert_eq!(loaded.quantity, 42);
         assert_eq!(loaded.licensee_name.as_deref(), Some("Admin Registry Test"));
+
+        let utf16: Vec<u16> = test_subkey
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(utf16.as_ptr()));
+        }
     }
 }
