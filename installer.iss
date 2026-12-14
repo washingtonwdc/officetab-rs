@@ -3,7 +3,7 @@
 ; ==============================================================================
 
 #define MyAppName "Office Tab Pro (Rust)"
-#define MyAppVersion "0.3.1"
+#define MyAppVersion "0.3.2"
 #define MyAppPublisher "Washington / Open Source Community"
 #define MyAppURL "https://github.com/washingtonwdc/officetab-rs"
 #define MyAppExeName "officetab-config.exe"

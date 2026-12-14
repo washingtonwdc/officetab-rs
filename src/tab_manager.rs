@@ -623,20 +623,61 @@ pub fn calcular_y_ribbon(hwnd_top: HWND) -> i32 {
     let escala = |px: i32| -> i32 { ((px * dpi_safe as i32) + 48) / 96 };
 
     unsafe {
-        // No Microsoft Excel, se a Barra de Fórmulas (EXCEL< / EXCEL;) estiver visível,
-        // a barra de abas deve ficar posicionada IMEDIATAMENTE ABAIXO da barra de fórmulas,
-        // para não obstruir o editor de fórmulas fx nem o Name Box.
+        // No Microsoft Excel, a Ribbon fica em uma janela filha direta `EXCEL2` no topo
+        // (pt.y <= escala(25)), enquanto a Barra de Fórmulas fica em `EXCEL;` / `EXCEL<`.
+        // Detectamos ambos: se a Barra de Fórmulas estiver visível, ancoramos logo abaixo
+        // dela (e nunca acima da borda inferior da Ribbon); se estiver oculta, ancoramos
+        // exatamente na borda inferior da `EXCEL2` do topo (evitando cair no fallback
+        // fixo `escala(148)`, que fazia a barra pular de y=89 para y=170 e deixar rastro).
         let classe_top = extrair_classe_janela(hwnd_top);
         if obter_tipo_app(&classe_top) == TipoAppOffice::Excel {
+            let mut ribbon_excel_bottom = 0;
+            let mut child_xl = HWND::default();
+            loop {
+                child_xl = match FindWindowExW(hwnd_top, child_xl, w!("EXCEL2"), PCWSTR::null()) {
+                    Ok(h) if !h.is_invalid() => h,
+                    _ => break,
+                };
+                if IsWindowVisible(child_xl).as_bool() {
+                    let mut rc = RECT::default();
+                    if GetWindowRect(child_xl, &mut rc).is_ok() {
+                        let mut pt = POINT {
+                            x: rc.left,
+                            y: rc.top,
+                        };
+                        if ScreenToClient(hwnd_top, &mut pt).as_bool() {
+                            let w = rc.right - rc.left;
+                            let h = rc.bottom - rc.top;
+                            if pt.x.abs() <= escala(4)
+                                && pt.y <= escala(25)
+                                && w > escala(200)
+                                && h >= escala(20)
+                                && h < escala(320)
+                            {
+                                let bottom = pt.y + h;
+                                if bottom > ribbon_excel_bottom {
+                                    ribbon_excel_bottom = bottom;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Busca RECURSIVA (EnumChildWindows) por EXCEL; / EXCEL< em toda a árvore
             // de descendentes — as versões modernas do Excel não as expõem como filhos
-            // diretos de XLMAIN, o que fazia a detecção antiga falhar e cair no
-            // fallback escala(148) (barra sobreposta à Ribbon e área errada).
+            // diretos de XLMAIN.
             if let Some(bottom) = localizar_fim_formula_bar_excel(hwnd_top)
                 && bottom > escala(20)
                 && bottom < escala(350)
             {
-                return bottom.clamp(escala(20), escala(350));
+                return bottom
+                    .max(ribbon_excel_bottom)
+                    .clamp(escala(20), escala(350));
+            }
+
+            if ribbon_excel_bottom > escala(20) && ribbon_excel_bottom < escala(350) {
+                return ribbon_excel_bottom.clamp(escala(20), escala(350));
             }
         }
 
@@ -1153,12 +1194,24 @@ impl TabManager {
                     }
                 }
             } else if layout_mudou && let Some(ref tab) = estado.tab_control {
+                let old_y = estado.ult_y_ribbon;
+                let old_h = estado.ult_altura_barra;
+                let old_w = estado.ult_largura;
                 let _ = tab.resize(0, y_ribbon, largura_cliente, altura_barra);
                 estado.ult_largura = largura_cliente;
                 estado.ult_altura = altura_cliente;
                 estado.ult_y_ribbon = y_ribbon;
                 estado.ult_altura_barra = altura_barra;
                 aplicar_regiao_transparente_abas(tab.hwnd, app_tipo, estilo_tema);
+                if old_y > 0 && (old_y != y_ribbon || old_h != altura_barra) {
+                    let rc_antigo = RECT {
+                        left: 0,
+                        top: (old_y - 4).max(0),
+                        right: old_w.max(largura_cliente),
+                        bottom: old_y + old_h + 4,
+                    };
+                    let _ = InvalidateRect(hwnd, Some(&rc_antigo), true);
+                }
             }
 
             // Manter o TabControl no topo da Z-order sem disparar UpdateWindow dentro do lock

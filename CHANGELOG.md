@@ -2,6 +2,13 @@
 
 Todas as alterações notáveis deste projeto estão documentadas neste arquivo, seguindo o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.3.2] - 2026-12-14
+
+### Corrigido
+- **Posicionamento da barra de abas no Excel (`tab_manager.rs`):**
+  - Detecção da janela superior `EXCEL2` (Ribbon do Excel) em `calcular_y_ribbon`, combinada com a Barra de Fórmulas (`EXCEL;` / `EXCEL<`). Elimina o salto da barra de `y=89` para o fallback `escala(148)` (ex.: `y=170` em 110 DPI) quando a Barra de Fórmulas está oculta ou a Ribbon está recolhida.
+  - Invalidação da faixa anterior na janela pai (`InvalidateRect(..., true)`) em `sincronizar_janela` sempre que `y_ribbon` ou a altura da barra mudar, impedindo rastros/duplicação visual da barra de abas ao expandir ou recolher a Ribbon.
+
 ## [0.3.1] - 2026-12-13
 
 ### Adicionado
