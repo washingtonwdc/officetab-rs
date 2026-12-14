@@ -298,12 +298,7 @@ const STRINGS_PT: UiStrings = UiStrings {
         "Clássico (Retangular)",
         "Minimalista (Linha Inferior)",
     ],
-    positions: [
-        "Superior (Topo)",
-        "Inferior (Base)",
-        "Esquerda",
-        "Direita",
-    ],
+    positions: ["Superior (Topo)", "Inferior (Base)", "Esquerda", "Direita"],
     about_version_k: "Versão",
     about_version_v: concat!("v", env!("CARGO_PKG_VERSION"), " (Rust + Win32 Fluent)"),
     about_apps_k: "Aplicativos compatíveis",
@@ -871,21 +866,35 @@ unsafe fn apply_language_to_controls(hwnd: HWND, lang: &str) {
 
         // Atualiza rótulos dos combos de estilo e posição preservando a seleção atual
         if let Ok(combo_style) = GetDlgItem(hwnd, ID_STYLE) {
-            let sel = SendMessageW(combo_style, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0);
+            let sel = SendMessageW(combo_style, CB_GETCURSEL, WPARAM(0), LPARAM(0))
+                .0
+                .max(0);
             let _ = SendMessageW(combo_style, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
             for (label, _) in &style_labels(s) {
                 let w = wide(label);
-                let _ = SendMessageW(combo_style, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+                let _ = SendMessageW(
+                    combo_style,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(w.as_ptr() as isize),
+                );
             }
             let _ = SendMessageW(combo_style, CB_SETCURSEL, WPARAM(sel as usize), LPARAM(0));
         }
 
         if let Ok(combo_pos) = GetDlgItem(hwnd, ID_POSITION) {
-            let sel = SendMessageW(combo_pos, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0);
+            let sel = SendMessageW(combo_pos, CB_GETCURSEL, WPARAM(0), LPARAM(0))
+                .0
+                .max(0);
             let _ = SendMessageW(combo_pos, CB_RESETCONTENT, WPARAM(0), LPARAM(0));
             for (label, _) in &position_labels(s) {
                 let w = wide(label);
-                let _ = SendMessageW(combo_pos, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+                let _ = SendMessageW(
+                    combo_pos,
+                    CB_ADDSTRING,
+                    WPARAM(0),
+                    LPARAM(w.as_ptr() as isize),
+                );
             }
             let _ = SendMessageW(combo_pos, CB_SETCURSEL, WPARAM(sel as usize), LPARAM(0));
         }
@@ -904,7 +913,12 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
         let presets = Theme::presets();
         for preset in &presets {
             let label = wide(&preset.name);
-            let _ = SendMessageW(combo_theme, CB_ADDSTRING, WPARAM(0), LPARAM(label.as_ptr() as isize));
+            let _ = SendMessageW(
+                combo_theme,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(label.as_ptr() as isize),
+            );
         }
         let selected_theme = presets
             .iter()
@@ -917,7 +931,12 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
         let styles = style_labels(strings);
         for (label, _) in &styles {
             let w = wide(label);
-            let _ = SendMessageW(combo_style, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+            let _ = SendMessageW(
+                combo_style,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(w.as_ptr() as isize),
+            );
         }
         let selected_style = styles
             .iter()
@@ -930,7 +949,12 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
         let positions = position_labels(strings);
         for (label, _) in &positions {
             let w = wide(label);
-            let _ = SendMessageW(combo_pos, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+            let _ = SendMessageW(
+                combo_pos,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(w.as_ptr() as isize),
+            );
         }
         let selected_pos = positions
             .iter()
@@ -943,7 +967,12 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
         let langs = language_options();
         for (label, _) in &langs {
             let w = wide(label);
-            let _ = SendMessageW(combo_lang, CB_ADDSTRING, WPARAM(0), LPARAM(w.as_ptr() as isize));
+            let _ = SendMessageW(
+                combo_lang,
+                CB_ADDSTRING,
+                WPARAM(0),
+                LPARAM(w.as_ptr() as isize),
+            );
         }
         let selected_lang = langs
             .iter()
@@ -952,7 +981,10 @@ unsafe fn populate_form(hwnd: HWND, config: &OfficeTabConfig) {
         let _ = SendMessageW(combo_lang, CB_SETCURSEL, WPARAM(selected_lang), LPARAM(0));
 
         let height = wide(&config.general.tab_bar_height.to_string());
-        let _ = SetWindowTextW(GetDlgItem(hwnd, ID_HEIGHT).unwrap_or_default(), PCWSTR(height.as_ptr()));
+        let _ = SetWindowTextW(
+            GetDlgItem(hwnd, ID_HEIGHT).unwrap_or_default(),
+            PCWSTR(height.as_ptr()),
+        );
 
         if let Ok(mut guard) = STATE.lock()
             && let Some(st) = guard.as_mut()
@@ -1079,7 +1111,9 @@ unsafe fn current_preview_theme(hwnd: HWND) -> (Theme, bool) {
             LPARAM(0),
         )
         .0;
-        if let Some((_, style)) = style_labels(current_strings()).get(selected_style.max(0) as usize) {
+        if let Some((_, style)) =
+            style_labels(current_strings()).get(selected_style.max(0) as usize)
+        {
             theme.style = *style;
         }
         let (show_close, adaptive) = STATE
@@ -1129,10 +1163,20 @@ unsafe fn choose_json_file(hwnd: HWND, save: bool) -> Option<std::path::PathBuf>
         return None;
     }
     let length = file.iter().position(|u| *u == 0).unwrap_or(file.len());
-    Some(std::path::PathBuf::from(String::from_utf16_lossy(&file[..length])))
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &file[..length],
+    )))
 }
 
-unsafe fn draw_card(hdc: HDC, dpi: i32, pal: Palette, left: i32, top: i32, width: i32, height: i32) {
+unsafe fn draw_card(
+    hdc: HDC,
+    dpi: i32,
+    pal: Palette,
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+) {
     unsafe {
         let pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(pal.border_card));
         let brush = CreateSolidBrush(rgb_to_colorref(pal.bg_card));
@@ -1237,7 +1281,11 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
         };
 
         for (idx, (title, active)) in tabs.iter().enumerate() {
-            let bg = if *active { theme.active_tab_bg } else { theme.inactive_tab_bg };
+            let bg = if *active {
+                theme.active_tab_bg
+            } else {
+                theme.inactive_tab_bg
+            };
             let tem_caixa = match theme.style {
                 TabStyle::Chrome | TabStyle::Edge => *active,
                 TabStyle::RightAngle | TabStyle::LeftRounded => true,
@@ -1266,7 +1314,8 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
                         let t_pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(theme.tab_border));
                         let op = SelectObject(hdc, t_pen);
                         let ob = SelectObject(hdc, t_brush);
-                        let _ = RoundRect(hdc, x, tab_top, x + tab_w, tab_bottom + scale(4, dpi), r, r);
+                        let _ =
+                            RoundRect(hdc, x, tab_top, x + tab_w, tab_bottom + scale(4, dpi), r, r);
                         SelectObject(hdc, op);
                         SelectObject(hdc, ob);
                         let _ = DeleteObject(t_brush);
@@ -1296,7 +1345,8 @@ unsafe fn draw_tab_preview(hwnd: HWND, hdc: HDC, res: &UiResources, pal: Palette
                         let sh_brush = CreateSolidBrush(rgb_to_colorref(sh_col));
                         let op = SelectObject(hdc, sh_pen);
                         let ob = SelectObject(hdc, sh_brush);
-                        let _ = RoundRect(hdc, x + 1, tab_top + 2, x + tab_w - 1, tab_bottom + 1, r, r);
+                        let _ =
+                            RoundRect(hdc, x + 1, tab_top + 2, x + tab_w - 1, tab_bottom + 1, r, r);
                         SelectObject(hdc, op);
                         SelectObject(hdc, ob);
                         let _ = DeleteObject(sh_brush);
@@ -1480,7 +1530,11 @@ unsafe fn draw_toggle_switch(dis: &DRAWITEMSTRUCT, res: &UiResources, pal: Palet
         let (bg, border, knob_col) = if checked {
             (pal.accent, pal.accent, 0x00FFFFFF)
         } else {
-            (pal.toggle_off_bg, pal.toggle_off_border, pal.toggle_off_knob)
+            (
+                pal.toggle_off_bg,
+                pal.toggle_off_border,
+                pal.toggle_off_knob,
+            )
         };
 
         let pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(border));
@@ -1550,7 +1604,11 @@ unsafe fn draw_nav_button(dis: &DRAWITEMSTRUCT, res: &UiResources, pal: Palette,
         FillRect(hdc, &rc, res.brush_sidebar);
 
         if active || pressed {
-            let bg = if active { pal.nav_active_bg } else { pal.btn_sec_press };
+            let bg = if active {
+                pal.nav_active_bg
+            } else {
+                pal.btn_sec_press
+            };
             let pen = CreatePen(PS_SOLID, 1, rgb_to_colorref(bg));
             let brush = CreateSolidBrush(rgb_to_colorref(bg));
             let op = SelectObject(hdc, pen);
@@ -1571,7 +1629,15 @@ unsafe fn draw_nav_button(dis: &DRAWITEMSTRUCT, res: &UiResources, pal: Palette,
             let pw = scale(3, dpi);
             let py = rc.top + scale(8, dpi);
             let pb = rc.bottom - scale(8, dpi);
-            let _ = RoundRect(hdc, rc.left + scale(2, dpi), py, rc.left + scale(2, dpi) + pw, pb, pw, pw);
+            let _ = RoundRect(
+                hdc,
+                rc.left + scale(2, dpi),
+                py,
+                rc.left + scale(2, dpi) + pw,
+                pb,
+                pw,
+                pw,
+            );
             SelectObject(hdc, op);
             SelectObject(hdc, ob);
             let _ = DeleteObject(pill_pen);
@@ -1586,7 +1652,11 @@ unsafe fn draw_nav_button(dis: &DRAWITEMSTRUCT, res: &UiResources, pal: Palette,
         draw_text_rect(
             hdc,
             &text,
-            if active { res.font_section } else { res.font_body },
+            if active {
+                res.font_section
+            } else {
+                res.font_body
+            },
             pal.text_primary,
             RECT {
                 left: rc.left + scale(14, dpi),
@@ -1609,12 +1679,28 @@ unsafe fn draw_action_button(dis: &DRAWITEMSTRUCT, res: &UiResources, pal: Palet
         let is_disabled = (dis.itemState.0 & ODS_DISABLED.0) != 0;
 
         let (bg, border, fg) = if is_primary {
-            let bg = if is_pressed { pal.accent_pressed } else { pal.accent };
-            let fg = if pal.accent == PALETTE_DARK.accent { 0x00111111 } else { 0x00FFFFFF };
+            let bg = if is_pressed {
+                pal.accent_pressed
+            } else {
+                pal.accent
+            };
+            let fg = if pal.accent == PALETTE_DARK.accent {
+                0x00111111
+            } else {
+                0x00FFFFFF
+            };
             (bg, bg, fg)
         } else {
-            let bg = if is_pressed { pal.btn_sec_press } else { pal.btn_sec_bg };
-            let fg = if is_disabled { pal.text_secondary } else { pal.text_primary };
+            let bg = if is_pressed {
+                pal.btn_sec_press
+            } else {
+                pal.btn_sec_bg
+            };
+            let fg = if is_disabled {
+                pal.text_secondary
+            } else {
+                pal.text_primary
+            };
             (bg, pal.btn_sec_border, fg)
         };
 
@@ -1639,7 +1725,11 @@ unsafe fn draw_action_button(dis: &DRAWITEMSTRUCT, res: &UiResources, pal: Palet
         draw_text_rect(
             hdc,
             &text,
-            if is_primary { res.font_section } else { res.font_body },
+            if is_primary {
+                res.font_section
+            } else {
+                res.font_body
+            },
             fg,
             rc,
             (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
@@ -1794,7 +1884,11 @@ unsafe fn paint_window(hwnd: HWND) {
             }
 
             if matches!(section, Section::Geral | Section::Comportamento) {
-                let card_y = if section == Section::Comportamento { 174 } else { 368 };
+                let card_y = if section == Section::Comportamento {
+                    174
+                } else {
+                    368
+                };
                 draw_card(hdc, dpi, pal, CONTENT_X, card_y, CARD_W, 128);
                 draw_text_rect(
                     hdc,
@@ -2072,10 +2166,34 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
 
         // Card Comportamento (Toggle Switches owner-draw)
         for (id, text, x, y, w) in [
-            (ID_SHOW_CLOSE, "Mostrar botão fechar (×) nas abas", CONTENT_X + 16, 410, 280),
-            (ID_MULTILINE, "Permitir múltiplas linhas de abas", CONTENT_X + 314, 410, 270),
-            (ID_WHEEL_SCROLL, "Rolar abas com a roda do mouse", CONTENT_X + 16, 448, 280),
-            (ID_DRAG_REORDER, "Arrastar e soltar para reordenar", CONTENT_X + 314, 448, 270),
+            (
+                ID_SHOW_CLOSE,
+                "Mostrar botão fechar (×) nas abas",
+                CONTENT_X + 16,
+                410,
+                280,
+            ),
+            (
+                ID_MULTILINE,
+                "Permitir múltiplas linhas de abas",
+                CONTENT_X + 314,
+                410,
+                270,
+            ),
+            (
+                ID_WHEEL_SCROLL,
+                "Rolar abas com a roda do mouse",
+                CONTENT_X + 16,
+                448,
+                280,
+            ),
+            (
+                ID_DRAG_REORDER,
+                "Arrastar e soltar para reordenar",
+                CONTENT_X + 314,
+                448,
+                270,
+            ),
         ] {
             let _ = add_control(
                 hwnd,
@@ -2094,9 +2212,21 @@ unsafe fn create_controls(hwnd: HWND, res: &UiResources) {
         // Barra de ações inferior
         for (id, text, x, w, font) in [
             (ID_IMPORT, "Importar JSON...", CONTENT_X, 118, res.font_body),
-            (ID_EXPORT, "Exportar JSON...", CONTENT_X + 126, 118, res.font_body),
+            (
+                ID_EXPORT,
+                "Exportar JSON...",
+                CONTENT_X + 126,
+                118,
+                res.font_body,
+            ),
             (ID_RESET, "Padrões", CONTENT_X + 252, 84, res.font_body),
-            (ID_SAVE, "Salvar Configurações", CONTENT_X + 356, 160, res.font_section),
+            (
+                ID_SAVE,
+                "Salvar Configurações",
+                CONTENT_X + 356,
+                160,
+                res.font_section,
+            ),
             (ID_CLOSE, "Fechar", CONTENT_X + 524, 76, res.font_body),
         ] {
             let _ = add_control(
@@ -2149,7 +2279,8 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let mut exe_buf = vec![0u16; 1024];
                 let len = GetModuleFileNameW(None, &mut exe_buf) as usize;
                 if len > 0 {
-                    let exe_path = std::path::PathBuf::from(String::from_utf16_lossy(&exe_buf[..len]));
+                    let exe_path =
+                        std::path::PathBuf::from(String::from_utf16_lossy(&exe_buf[..len]));
                     if let Some(dir) = exe_path.parent() {
                         let ico_path = dir.join("officetab-config.ico");
                         if ico_path.exists() {
@@ -2163,8 +2294,18 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 LR_LOADFROMFILE | LR_DEFAULTSIZE,
                             ) {
                                 let icon = HICON(h.0);
-                                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
-                                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
+                                let _ = SendMessageW(
+                                    hwnd,
+                                    WM_SETICON,
+                                    WPARAM(ICON_BIG as usize),
+                                    LPARAM(icon.0 as isize),
+                                );
+                                let _ = SendMessageW(
+                                    hwnd,
+                                    WM_SETICON,
+                                    WPARAM(ICON_SMALL as usize),
+                                    LPARAM(icon.0 as isize),
+                                );
                             }
                         }
                     }
@@ -2207,26 +2348,90 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     rebuild_brushes(&mut new_res, pal);
 
                     let controls = [
-                        (ID_NAV_GERAL, [12, 48, SIDEBAR_W - 24, 34], new_res.font_body),
-                        (ID_NAV_APARENCIA, [12, 88, SIDEBAR_W - 24, 34], new_res.font_body),
-                        (ID_NAV_COMPORTAMENTO, [12, 128, SIDEBAR_W - 24, 34], new_res.font_body),
-                        (ID_NAV_SOBRE, [12, 168, SIDEBAR_W - 24, 34], new_res.font_body),
-                        (ID_TOGGLE_DARK_UI, [12, 522, SIDEBAR_W - 24, 34], new_res.font_body),
-                        (ID_LBL_THEME, [CONTENT_X + 16, 214, 200, 18], new_res.font_small),
+                        (
+                            ID_NAV_GERAL,
+                            [12, 48, SIDEBAR_W - 24, 34],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_NAV_APARENCIA,
+                            [12, 88, SIDEBAR_W - 24, 34],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_NAV_COMPORTAMENTO,
+                            [12, 128, SIDEBAR_W - 24, 34],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_NAV_SOBRE,
+                            [12, 168, SIDEBAR_W - 24, 34],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_TOGGLE_DARK_UI,
+                            [12, 522, SIDEBAR_W - 24, 34],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_LBL_THEME,
+                            [CONTENT_X + 16, 214, 200, 18],
+                            new_res.font_small,
+                        ),
                         (ID_THEME, [CONTENT_X + 16, 236, 274, 260], new_res.font_body),
-                        (ID_LBL_STYLE, [CONTENT_X + 314, 214, 200, 18], new_res.font_small),
-                        (ID_STYLE, [CONTENT_X + 314, 236, 270, 200], new_res.font_body),
-                        (ID_LBL_POSITION, [CONTENT_X + 16, 278, 148, 18], new_res.font_small),
-                        (ID_POSITION, [CONTENT_X + 16, 300, 148, 160], new_res.font_body),
-                        (ID_LBL_HEIGHT, [CONTENT_X + 176, 278, 64, 18], new_res.font_small),
+                        (
+                            ID_LBL_STYLE,
+                            [CONTENT_X + 314, 214, 200, 18],
+                            new_res.font_small,
+                        ),
+                        (
+                            ID_STYLE,
+                            [CONTENT_X + 314, 236, 270, 200],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_LBL_POSITION,
+                            [CONTENT_X + 16, 278, 148, 18],
+                            new_res.font_small,
+                        ),
+                        (
+                            ID_POSITION,
+                            [CONTENT_X + 16, 300, 148, 160],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_LBL_HEIGHT,
+                            [CONTENT_X + 176, 278, 64, 18],
+                            new_res.font_small,
+                        ),
                         (ID_HEIGHT, [CONTENT_X + 176, 300, 64, 25], new_res.font_body),
-                        (ID_LBL_LANGUAGE, [CONTENT_X + 252, 278, 130, 18], new_res.font_small),
-                        (ID_LANGUAGE, [CONTENT_X + 252, 300, 130, 140], new_res.font_body),
-                        (ID_ADAPTIVE, [CONTENT_X + 394, 298, 190, 28], new_res.font_body),
+                        (
+                            ID_LBL_LANGUAGE,
+                            [CONTENT_X + 252, 278, 130, 18],
+                            new_res.font_small,
+                        ),
+                        (
+                            ID_LANGUAGE,
+                            [CONTENT_X + 252, 300, 130, 140],
+                            new_res.font_body,
+                        ),
+                        (
+                            ID_ADAPTIVE,
+                            [CONTENT_X + 394, 298, 190, 28],
+                            new_res.font_body,
+                        ),
                         (ID_IMPORT, [CONTENT_X, 526, 118, 34], new_res.font_body),
-                        (ID_EXPORT, [CONTENT_X + 126, 526, 118, 34], new_res.font_body),
+                        (
+                            ID_EXPORT,
+                            [CONTENT_X + 126, 526, 118, 34],
+                            new_res.font_body,
+                        ),
                         (ID_RESET, [CONTENT_X + 252, 526, 84, 34], new_res.font_body),
-                        (ID_SAVE, [CONTENT_X + 356, 526, 160, 34], new_res.font_section),
+                        (
+                            ID_SAVE,
+                            [CONTENT_X + 356, 526, 160, 34],
+                            new_res.font_section,
+                        ),
                         (ID_CLOSE, [CONTENT_X + 524, 526, 76, 34], new_res.font_body),
                     ];
                     for (id, b, f) in controls {
@@ -2243,9 +2448,19 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             );
                         }
                     }
-                    for id in [ID_SHOW_CLOSE, ID_MULTILINE, ID_WHEEL_SCROLL, ID_DRAG_REORDER] {
+                    for id in [
+                        ID_SHOW_CLOSE,
+                        ID_MULTILINE,
+                        ID_WHEEL_SCROLL,
+                        ID_DRAG_REORDER,
+                    ] {
                         if let Ok(ctrl) = GetDlgItem(hwnd, id) {
-                            let _ = SendMessageW(ctrl, WM_SETFONT, WPARAM(new_res.font_body.0 as usize), LPARAM(0));
+                            let _ = SendMessageW(
+                                ctrl,
+                                WM_SETFONT,
+                                WPARAM(new_res.font_body.0 as usize),
+                                LPARAM(0),
+                            );
                         }
                     }
                     *guard = Some(new_res);
@@ -2278,61 +2493,67 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             unsafe { paint_window(hwnd) };
             LRESULT(0)
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-            unsafe {
-                let hdc = HDC(wparam.0 as *mut _);
-                let pal = current_palette();
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, rgb_to_colorref(pal.text_secondary));
-                if let Ok(guard) = UI_RES.lock()
-                    && let Some(res) = guard.as_ref()
-                {
-                    return LRESULT(res.brush_card.0 as isize);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => unsafe {
+            let hdc = HDC(wparam.0 as *mut _);
+            let pal = current_palette();
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, rgb_to_colorref(pal.text_secondary));
+            if let Ok(guard) = UI_RES.lock()
+                && let Some(res) = guard.as_ref()
+            {
+                return LRESULT(res.brush_card.0 as isize);
             }
-        }
-        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-            unsafe {
-                let hdc = HDC(wparam.0 as *mut _);
-                let pal = current_palette();
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, rgb_to_colorref(pal.text_primary));
-                if let Ok(guard) = UI_RES.lock()
-                    && let Some(res) = guard.as_ref()
-                {
-                    return LRESULT(res.brush_input.0 as isize);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => unsafe {
+            let hdc = HDC(wparam.0 as *mut _);
+            let pal = current_palette();
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, rgb_to_colorref(pal.text_primary));
+            if let Ok(guard) = UI_RES.lock()
+                && let Some(res) = guard.as_ref()
+            {
+                return LRESULT(res.brush_input.0 as isize);
             }
-        }
-        WM_DRAWITEM => {
-            unsafe {
-                let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
-                let id = dis.CtlID as i32;
-                let pal = current_palette();
-                if let Ok(guard) = UI_RES.lock()
-                    && let Some(res) = guard.as_ref()
-                {
-                    let state_snap = STATE.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
-                    match id {
-                        ID_NAV_GERAL => draw_nav_button(dis, res, pal, state_snap.section == Section::Geral),
-                        ID_NAV_APARENCIA => draw_nav_button(dis, res, pal, state_snap.section == Section::Aparencia),
-                        ID_NAV_COMPORTAMENTO => draw_nav_button(dis, res, pal, state_snap.section == Section::Comportamento),
-                        ID_NAV_SOBRE => draw_nav_button(dis, res, pal, state_snap.section == Section::Sobre),
-                        ID_TOGGLE_DARK_UI => draw_nav_button(dis, res, pal, false),
-                        ID_ADAPTIVE => draw_toggle_switch(dis, res, pal, state_snap.adaptive),
-                        ID_SHOW_CLOSE => draw_toggle_switch(dis, res, pal, state_snap.show_close),
-                        ID_MULTILINE => draw_toggle_switch(dis, res, pal, state_snap.multiline),
-                        ID_WHEEL_SCROLL => draw_toggle_switch(dis, res, pal, state_snap.wheel_scroll),
-                        ID_DRAG_REORDER => draw_toggle_switch(dis, res, pal, state_snap.drag_reorder),
-                        _ => draw_action_button(dis, res, pal),
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
+        WM_DRAWITEM => unsafe {
+            let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            let id = dis.CtlID as i32;
+            let pal = current_palette();
+            if let Ok(guard) = UI_RES.lock()
+                && let Some(res) = guard.as_ref()
+            {
+                let state_snap = STATE
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .unwrap_or_default();
+                match id {
+                    ID_NAV_GERAL => {
+                        draw_nav_button(dis, res, pal, state_snap.section == Section::Geral)
                     }
-                    return LRESULT(1);
+                    ID_NAV_APARENCIA => {
+                        draw_nav_button(dis, res, pal, state_snap.section == Section::Aparencia)
+                    }
+                    ID_NAV_COMPORTAMENTO => {
+                        draw_nav_button(dis, res, pal, state_snap.section == Section::Comportamento)
+                    }
+                    ID_NAV_SOBRE => {
+                        draw_nav_button(dis, res, pal, state_snap.section == Section::Sobre)
+                    }
+                    ID_TOGGLE_DARK_UI => draw_nav_button(dis, res, pal, false),
+                    ID_ADAPTIVE => draw_toggle_switch(dis, res, pal, state_snap.adaptive),
+                    ID_SHOW_CLOSE => draw_toggle_switch(dis, res, pal, state_snap.show_close),
+                    ID_MULTILINE => draw_toggle_switch(dis, res, pal, state_snap.multiline),
+                    ID_WHEEL_SCROLL => draw_toggle_switch(dis, res, pal, state_snap.wheel_scroll),
+                    ID_DRAG_REORDER => draw_toggle_switch(dis, res, pal, state_snap.drag_reorder),
+                    _ => draw_action_button(dis, res, pal),
                 }
-                LRESULT(0)
+                return LRESULT(1);
             }
-        }
+            LRESULT(0)
+        },
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
@@ -2386,7 +2607,11 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             st.dark_ui = !st.dark_ui;
                             dark_now = st.dark_ui;
                         }
-                        let pal = if dark_now { PALETTE_DARK } else { PALETTE_LIGHT };
+                        let pal = if dark_now {
+                            PALETTE_DARK
+                        } else {
+                            PALETTE_LIGHT
+                        };
                         apply_dwm_attributes(hwnd, dark_now);
                         if let Ok(mut rguard) = UI_RES.lock()
                             && let Some(res) = rguard.as_mut()
@@ -2395,7 +2620,8 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                         let _ = InvalidateRect(hwnd, None, true);
                     }
-                    ID_ADAPTIVE | ID_SHOW_CLOSE | ID_MULTILINE | ID_WHEEL_SCROLL | ID_DRAG_REORDER => {
+                    ID_ADAPTIVE | ID_SHOW_CLOSE | ID_MULTILINE | ID_WHEEL_SCROLL
+                    | ID_DRAG_REORDER => {
                         if let Ok(mut guard) = STATE.lock()
                             && let Some(st) = guard.as_mut()
                         {
@@ -2410,7 +2636,9 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                         let _ = InvalidateRect(hwnd, None, false);
                     }
-                    ID_SAVE => match read_form_into_config(hwnd).and_then(|cfg| save_effective_config(&cfg).map_err(|e| e.to_string())) {
+                    ID_SAVE => match read_form_into_config(hwnd)
+                        .and_then(|cfg| save_effective_config(&cfg).map_err(|e| e.to_string()))
+                    {
                         Ok(()) => {
                             notify_office_windows();
                             set_status(hwnd, current_strings().status_saved, false);
@@ -2424,8 +2652,12 @@ unsafe fn window_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                     ID_EXPORT => {
                         if let Some(path) = choose_json_file(hwnd, true) {
-                            match read_form_into_config(hwnd).and_then(|cfg| export_config_to_file(&cfg, &path).map_err(|e| e.to_string())) {
-                                Ok(()) => set_status(hwnd, current_strings().status_exported, false),
+                            match read_form_into_config(hwnd).and_then(|cfg| {
+                                export_config_to_file(&cfg, &path).map_err(|e| e.to_string())
+                            }) {
+                                Ok(()) => {
+                                    set_status(hwnd, current_strings().status_exported, false)
+                                }
                                 Err(err) => set_status(hwnd, &format!("✕ {err}"), true),
                             }
                         }

@@ -73,8 +73,8 @@ impl OfficeTab {
 
     /// Encerra as operações do add-in e remove todos os ganchos do sistema
     pub fn shutdown(&self) {
-        let prev = INSTANCIAS_ATIVAS
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        let prev =
+            INSTANCIAS_ATIVAS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
         if matches!(prev, Ok(1) | Err(_)) {
             crate::tab_manager::desativar_gerenciador_global();
         }

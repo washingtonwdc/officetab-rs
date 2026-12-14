@@ -1114,7 +1114,8 @@ fn load_config_at(root: &str) -> OfficeTabConfig {
     }
 
     // Shortcuts
-    if let Ok(k_shortcuts) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_SHORTCUTS)) {
+    if let Ok(k_shortcuts) = open_key_read(HKEY_CURRENT_USER, &get_reg_key_at(root, REG_SHORTCUTS))
+    {
         let s = &mut config.shortcuts;
         if let Ok(v) = get_string_value(k_shortcuts.0, "NewTab") {
             s.new_tab = v;
@@ -1221,12 +1222,8 @@ fn write_file_atomic(path: &Path, contents: &str) -> Result<()> {
         .and_then(|n| n.to_str())
         .unwrap_or("officetab.tmp");
     let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_file_name(format!(
-        ".{}.tmp.{}.{}",
-        file_name,
-        std::process::id(),
-        seq
-    ));
+    let tmp_path =
+        path.with_file_name(format!(".{}.tmp.{}.{}", file_name, std::process::id(), seq));
 
     std::fs::write(&tmp_path, contents).map_err(|e| {
         windows::core::Error::new(
@@ -1579,7 +1576,10 @@ mod tests {
 
     #[test]
     fn test_save_and_load_registry() {
-        let test_root = format!(r"Software\OfficeTabRs\Test_Persistence_{}", std::process::id());
+        let test_root = format!(
+            r"Software\OfficeTabRs\Test_Persistence_{}",
+            std::process::id()
+        );
         let mut custom = OfficeTabConfig::default();
         custom.general.tab_bar_height = 36;
         custom.general.language = "es".to_string();

@@ -341,10 +341,9 @@ pub fn fechar_documento_com(titulo_alvo: &str) -> bool {
                 continue;
             }
 
-            let wbs = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<
-                *mut c_void,
-                IDispatch,
-            >(&(*raw_wbs).data.ptr));
+            let wbs = std::mem::ManuallyDrop::new(
+                std::mem::transmute_copy::<*mut c_void, IDispatch>(&(*raw_wbs).data.ptr),
+            );
 
             // Obter Count
             let mut dispid_count = 0i32;
@@ -530,8 +529,8 @@ pub fn renomear_e_salvar_documento_com(
         return Err("O novo nome não pode estar vazio.".to_string());
     }
 
-    let app = obter_app_dispatch()
-        .ok_or_else(|| "Instância COM do Office indisponível.".to_string())?;
+    let app =
+        obter_app_dispatch().ok_or_else(|| "Instância COM do Office indisponível.".to_string())?;
 
     #[repr(C)]
     union VariantData {
@@ -591,10 +590,9 @@ pub fn renomear_e_salvar_documento_com(
                 continue;
             }
 
-            let wbs = std::mem::ManuallyDrop::new(std::mem::transmute_copy::<
-                *mut c_void,
-                IDispatch,
-            >(&(*raw_wbs).data.ptr));
+            let wbs = std::mem::ManuallyDrop::new(
+                std::mem::transmute_copy::<*mut c_void, IDispatch>(&(*raw_wbs).data.ptr),
+            );
 
             let mut dispid_count = 0i32;
             let nome_count = w!("Count");
@@ -682,7 +680,10 @@ pub fn renomear_e_salvar_documento_com(
 
                 let read_bstr_prop = |prop: PCWSTR| -> String {
                     let mut dispid = 0i32;
-                    if wb.GetIDsOfNames(&GUID::zeroed(), &prop, 1, 0, &mut dispid).is_err() {
+                    if wb
+                        .GetIDsOfNames(&GUID::zeroed(), &prop, 1, 0, &mut dispid)
+                        .is_err()
+                    {
                         return String::new();
                     }
                     let mut res = VariantGuard::new();

@@ -31,10 +31,9 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, HMENU, HWND_TOP, MoveWindow, SWP_NOACTIVATE,
-    SW_SHOW, SWP_SHOWWINDOW, SendMessageW, SetWindowPos,
-    ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, GetClientRect, HMENU, HWND_TOP, MoveWindow, SW_SHOW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_SETFONT, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -230,7 +229,15 @@ impl TabControl {
 
             // Posicionar no topo da Z-Order e agendar repintura (SEM UpdateWindow aqui para não
             // disparar WM_PAINT síncrono enquanto GLOBAL_TAB_MANAGER ainda está travado)
-            let _ = SetWindowPos(hwnd, HWND_TOP, x, y, largura, altura, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                x,
+                y,
+                largura,
+                altura,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            );
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = InvalidateRect(hwnd, None, false);
 
@@ -239,7 +246,10 @@ impl TabControl {
             } else {
                 None
             };
-            Ok(Self { hwnd, font: font_inicial })
+            Ok(Self {
+                hwnd,
+                font: font_inicial,
+            })
         }
     }
 
