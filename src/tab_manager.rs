@@ -4050,6 +4050,7 @@ fn ler_dword_hkcu(subkey: PCWSTR, valor: PCWSTR) -> Option<u32> {
 /// - `4` = Preto (Escuro), `3` = Cinza Escuro (Escuro)
 /// - `0` = Colorido (Claro), `5` = Branco (Claro)
 /// - `6` / `7` / ausente = segue `AppsUseLightTheme` do Windows.
+///
 /// Retorna `(office_escuro, fallback_colorref)`.
 fn office_cor_tema_padrao() -> (bool, u32) {
     let ui_theme = ler_dword_hkcu(
